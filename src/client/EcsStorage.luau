@@ -32,6 +32,9 @@ local ComponentLibrary = require(game.ReplicatedStorage.Shared.Systems.Ecs.Compo
 
 local CurrentEntityCount = 0
 
+-- parts that can move, so we can refresh their position every frame
+local MovingParts: { { Part: BasePart, Id: number } } = {}
+
 local function RegisterPart(descendant: Instance): boolean
 	if descendant:IsA("Terrain") then
 		return false
@@ -70,12 +73,16 @@ local function RegisterPart(descendant: Instance): boolean
 	)
 	ComponentLibrary.AddSizeComponent(descendant.Size, Id, EcsStorageTable)
 	ComponentLibrary.AddVisualComponent(R, G, B, Id, EcsStorageTable)
+		if not descendant.Anchored then
+		table.insert(MovingParts, { Part = descendant, Id = Id })
+	end
 
 	return true
 end
 
 function EcsModule.PopulateStorageFromWorkspace(): number
 	CurrentEntityCount = 0
+		table.clear(MovingParts)
 	buffer.fill(SettingsBuffer, 0, 0)
 
 	for _, descendant in workspace:GetDescendants() do
@@ -83,6 +90,24 @@ function EcsModule.PopulateStorageFromWorkspace(): number
 	end
 
 	return CurrentEntityCount
+end
+
+function EcsModule.UpdateMovingParts()
+	for index = #MovingParts, 1, -1 do
+		local entry = MovingParts[index]
+		local part = entry.Part
+
+		if part.Parent == nil then
+			-- part was removed (like an old character), shrink it to nothing and stop tracking it
+			ComponentLibrary.AddSizeComponent(Vector3.zero, entry.Id, EcsStorageTable)
+			table.remove(MovingParts, index)
+		else
+			local cf = part.CFrame
+			ComponentLibrary.AddPositionComponent(part.Position, entry.Id, EcsStorageTable)
+			ComponentLibrary.AddOrientationComponent(part.Orientation, entry.Id, EcsStorageTable)
+			ComponentLibrary.AddDirectionComponent(cf.RightVector, cf.UpVector, cf.LookVector, entry.Id, EcsStorageTable)
+		end
+	end
 end
 
 function EcsModule.AddPart(descendant: Instance): boolean

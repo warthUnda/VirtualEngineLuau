@@ -18,5 +18,6 @@ local RendererInstance = Renderer.new()
 RendererInstance:Initialize()
 
 RunService.RenderStepped:Connect(function()
+	EcsStorage.UpdateMovingParts()
 	RendererInstance:DrawFrame(EcsStorage.GetStorage())
 end)

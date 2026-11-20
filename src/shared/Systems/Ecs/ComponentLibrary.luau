@@ -1,0 +1,90 @@
+local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
+local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
+local SettingsComponent = require(script.Parent.SettingsComponent)
+
+local MaxEntities = EcsConfigs.MaxEntities
+local SettingsStride = EcsConfigs.SettingsStride
+local VisualStride = EcsConfigs.VisualStride
+local PositionStride = EcsConfigs.PositionStride
+local OrientationStride = EcsConfigs.OrientationStride
+local DirectionStride = EcsConfigs.DirectionStride
+local SizeStride = EcsConfigs.SizeStride
+
+local ComponentLibrary = {}
+
+function ComponentLibrary.AddSettingsComponent(Id: number, EcsStorage: EcsTypes.EcsStorageTable, Bitfield: number?)
+	SettingsComponent.WriteSettings(Id, EcsStorage.Settings :: buffer, Bitfield)
+end
+
+function ComponentLibrary.AddPositionComponent(
+	PositionVector: Vector3,
+	Id: number,
+	EcsStorage: EcsTypes.EcsStorageTable
+)
+	local PositionBuffer = EcsStorage.Position :: buffer
+
+	local IdToBuffer = (Id - 1) * PositionStride
+	buffer.writef32(PositionBuffer, IdToBuffer, PositionVector.X)
+	buffer.writef32(PositionBuffer, IdToBuffer + 4, PositionVector.Y)
+	buffer.writef32(PositionBuffer, IdToBuffer + 8, PositionVector.Z)
+end
+
+function ComponentLibrary.AddOrientationComponent(
+	OrientationVector: Vector3,
+	Id: number,
+	EcsStorage: EcsTypes.EcsStorageTable
+)
+	local OrientationBuffer = EcsStorage.Orientation :: buffer
+
+	local IdToBuffer = (Id - 1) * OrientationStride
+	buffer.writef32(OrientationBuffer, IdToBuffer, OrientationVector.X)
+	buffer.writef32(OrientationBuffer, IdToBuffer + 4, OrientationVector.Y)
+	buffer.writef32(OrientationBuffer, IdToBuffer + 8, OrientationVector.Z)
+end
+
+function ComponentLibrary.AddDirectionComponent(
+	RightVector: Vector3,
+	UpVector: Vector3,
+	LookVector: Vector3,
+	Id: number,
+	EcsStorage: EcsTypes.EcsStorageTable
+)
+	local DirectionBuffer = EcsStorage.Direction :: buffer
+
+	local IdToBuffer = (Id - 1) * DirectionStride
+	buffer.writef32(DirectionBuffer, IdToBuffer, RightVector.X)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 4, RightVector.Y)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 8, RightVector.Z)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 12, UpVector.X)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 16, UpVector.Y)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 20, UpVector.Z)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 24, LookVector.X)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 28, LookVector.Y)
+	buffer.writef32(DirectionBuffer, IdToBuffer + 32, LookVector.Z)
+end
+
+function ComponentLibrary.AddSizeComponent(SizeVector: Vector3, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	local SizeBuffer = EcsStorage.Size :: buffer
+
+	local IdToBuffer = (Id - 1) * SizeStride
+	buffer.writef32(SizeBuffer, IdToBuffer, SizeVector.X)
+	buffer.writef32(SizeBuffer, IdToBuffer + 4, SizeVector.Y)
+	buffer.writef32(SizeBuffer, IdToBuffer + 8, SizeVector.Z)
+end
+
+function ComponentLibrary.AddVisualComponent(
+	R: number,
+	G: number,
+	B: number,
+	Id: number,
+	EcsStorage: EcsTypes.EcsStorageTable
+)
+	local VisualBuffer = EcsStorage.Visual :: buffer
+
+	local IdToBuffer = (Id - 1) * VisualStride
+	buffer.writeu8(VisualBuffer, IdToBuffer, R)
+	buffer.writeu8(VisualBuffer, IdToBuffer + 1, G)
+	buffer.writeu8(VisualBuffer, IdToBuffer + 2, B)
+end
+
+return ComponentLibrary

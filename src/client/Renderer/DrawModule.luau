@@ -1,5 +1,7 @@
 local DrawModule = {}
 
+local Lighting = game:GetService("Lighting")
+
 local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
 local RendererConfigs = require(game.ReplicatedStorage.Shared.Configs.RendererConfigs)
 local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
@@ -7,11 +9,25 @@ local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
 local WIDTH = RendererConfigs.Width
 local HEIGHT = RendererConfigs.Height
 
+local ShadowsEnabled = RendererConfigs.ShadowsEnabled
+local ShadowBrightness = RendererConfigs.ShadowBrightness
+local ShadowBias = RendererConfigs.ShadowBias
+local MinLightHeight = RendererConfigs.MinLightHeight
+local FallbackLightDirection = RendererConfigs.FallbackLightDirection.Unit
+
 local MaxEntities = EcsConfigs.MaxEntities
 local SettingsStride = EcsConfigs.SettingsStride
 local PositionStride = EcsConfigs.PositionStride
 local SizeStride = EcsConfigs.SizeStride
 local VisualStride = EcsConfigs.VisualStride
+
+-- per-frame cache of the active entities, reused every frame so we don't allocate
+-- (this also means each entity is only read from the buffers once per frame instead of once per pixel)
+local Centers: { Vector3 } = table.create(MaxEntities)
+local HalfSizes: { Vector3 } = table.create(MaxEntities)
+local ColorsR: { number } = table.create(MaxEntities)
+local ColorsG: { number } = table.create(MaxEntities)
+local ColorsB: { number } = table.create(MaxEntities)
 
 local function RayIntersectsAABB(
 	Origin: Vector3,
@@ -44,6 +60,36 @@ local function RayIntersectsAABB(
 	return nil
 end
 
+-- avoids divide by zero when a direction component is exactly 0
+local function SafeInverse(Value: number): number
+	if math.abs(Value) < 1e-6 then
+		Value = if Value < 0 then -1e-6 else 1e-6
+	end
+	return 1 / Value
+end
+
+-- direction pointing TOWARD the light. Uses the sun from Lighting (ClockTime / GeographicLatitude),
+-- and falls back to a fixed direction at night or when the sun is too low (long, messy shadows)
+local function GetLightDirection(): Vector3
+	local Direction = Lighting:GetSunDirection()
+	if Direction.Y < MinLightHeight then
+		Direction = FallbackLightDirection
+	end
+	return Direction
+end
+
+-- true if anything other than SkipIndex blocks the path from Point toward the light
+local function IsInShadow(Point: Vector3, LightInvDir: Vector3, SkipIndex: number, Count: number): boolean
+	for Index = 1, Count do
+		-- a box can't shadow itself, so skip the entity we're shading
+		if Index ~= SkipIndex and RayIntersectsAABB(Point, LightInvDir, Centers[Index], HalfSizes[Index]) then
+			return true
+		end
+	end
+
+	return false
+end
+
 function DrawModule.DrawScene(
 	EcsStorage: EcsTypes.EcsStorageTable,
 	CameraCFrame: CFrame?,
@@ -67,6 +113,44 @@ function DrawModule.DrawScene(
 	local SizeBuffer = EcsStorage.Size
 	local VisualBuffer = EcsStorage.Visual
 
+	-- gather the active entities once per frame
+	local Count = 0
+	for Id = 1, MaxEntities do
+		local Settings = buffer.readu32(SettingsBuffer, (Id - 1) * SettingsStride)
+		if Settings == 0 then
+			continue
+		end
+
+		local SizeOffset = (Id - 1) * SizeStride
+		local HalfSize = Vector3.new(
+			buffer.readf32(SizeBuffer, SizeOffset),
+			buffer.readf32(SizeBuffer, SizeOffset + 4),
+			buffer.readf32(SizeBuffer, SizeOffset + 8)
+		) * 0.5
+
+		-- removed parts get shrunk to zero size, they shouldn't be drawn or cast shadows
+		if HalfSize.X <= 0 or HalfSize.Y <= 0 or HalfSize.Z <= 0 then
+			continue
+		end
+
+		local PosOffset = (Id - 1) * PositionStride
+		local VisualOffset = (Id - 1) * VisualStride
+
+		Count += 1
+		Centers[Count] = Vector3.new(
+			buffer.readf32(PositionBuffer, PosOffset),
+			buffer.readf32(PositionBuffer, PosOffset + 4),
+			buffer.readf32(PositionBuffer, PosOffset + 8)
+		)
+		HalfSizes[Count] = HalfSize
+		ColorsR[Count] = buffer.readu8(VisualBuffer, VisualOffset)
+		ColorsG[Count] = buffer.readu8(VisualBuffer, VisualOffset + 1)
+		ColorsB[Count] = buffer.readu8(VisualBuffer, VisualOffset + 2)
+	end
+
+	local LightDir = GetLightDirection()
+	local LightInvDir = Vector3.new(SafeInverse(LightDir.X), SafeInverse(LightDir.Y), SafeInverse(LightDir.Z))
+
 	for y = 0, HEIGHT - 1 do
 		local v = 1 - ((y + 0.5) / HEIGHT) * 2
 
@@ -76,35 +160,30 @@ function DrawModule.DrawScene(
 			local InvDir = Vector3.new(1 / RayDir.X, 1 / RayDir.Y, 1 / RayDir.Z)
 
 			local ClosestT = math.huge
+			local ClosestIndex = 0
 			local R, G, B = 135, 206, 235 -- sky background
 
-			for Id = 1, MaxEntities do
-				local Settings = buffer.readu32(SettingsBuffer, (Id - 1) * SettingsStride)
-				if Settings == 0 then
-					continue
-				end
-
-				local PosOffset = (Id - 1) * PositionStride
-				local Position = Vector3.new(
-					buffer.readf32(PositionBuffer, PosOffset),
-					buffer.readf32(PositionBuffer, PosOffset + 4),
-					buffer.readf32(PositionBuffer, PosOffset + 8)
-				)
-
-				local SizeOffset = (Id - 1) * SizeStride
-				local HalfSize = Vector3.new(
-					buffer.readf32(SizeBuffer, SizeOffset),
-					buffer.readf32(SizeBuffer, SizeOffset + 4),
-					buffer.readf32(SizeBuffer, SizeOffset + 8)
-				) * 0.5
-
-				local HitT = RayIntersectsAABB(Origin, InvDir, Position, HalfSize)
+			for Index = 1, Count do
+				local HitT = RayIntersectsAABB(Origin, InvDir, Centers[Index], HalfSizes[Index])
 				if HitT and HitT < ClosestT then
 					ClosestT = HitT
-					local VisualOffset = (Id - 1) * VisualStride
-					R = buffer.readu8(VisualBuffer, VisualOffset)
-					G = buffer.readu8(VisualBuffer, VisualOffset + 1)
-					B = buffer.readu8(VisualBuffer, VisualOffset + 2)
+					ClosestIndex = Index
+				end
+			end
+
+			if ClosestIndex > 0 then
+				R = ColorsR[ClosestIndex]
+				G = ColorsG[ClosestIndex]
+				B = ColorsB[ClosestIndex]
+
+				if ShadowsEnabled then
+					-- shadow ray: from the hit point toward the light. If another entity is in the way, darken the pixel
+					local HitPoint = Origin + RayDir * ClosestT + LightDir * ShadowBias
+					if IsInShadow(HitPoint, LightInvDir, ClosestIndex, Count) then
+						R = math.floor(R * ShadowBrightness)
+						G = math.floor(G * ShadowBrightness)
+						B = math.floor(B * ShadowBrightness)
+					end
 				end
 			end
 

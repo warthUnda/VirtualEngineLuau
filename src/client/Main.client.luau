@@ -5,6 +5,7 @@ if not game:IsLoaded() then
 end
 
 local EcsStorage = require(game.StarterPlayer.StarterPlayerScripts.Client.EcsStorage)
+local Player = require(game.StarterPlayer.StarterPlayerScripts.Client.Player)
 local Renderer = require(game.StarterPlayer.StarterPlayerScripts.Client.Renderer)
 
 local Count = EcsStorage.PopulateStorageFromWorkspace()
@@ -17,7 +18,11 @@ end)
 local RendererInstance = Renderer.new()
 RendererInstance:Initialize()
 
-RunService.RenderStepped:Connect(function()
+local PlayerInstance = Player.new()
+PlayerInstance:Initialize()
+
+RunService.RenderStepped:Connect(function(dt: number)
 	EcsStorage.UpdateMovingParts()
+	PlayerInstance:Step(dt)
 	RendererInstance:DrawFrame(EcsStorage.GetStorage())
 end)

@@ -1,6 +1,11 @@
 local EcsConfigs = {}
 
 EcsConfigs.SettingsStride = 4 -- 4 bytes (32-bit bitfield)
+EcsConfigs.OopIdBitCount = 10 -- 10 bits inside Settings allocated for OOP object IDs (bits 22..31)
+EcsConfigs.OopIdBitOffset = 22
+EcsConfigs.OopListCapacity = bit32.lshift(1, EcsConfigs.OopIdBitCount) -- 1024 slots (2^10)
+EcsConfigs.MaxOopObjects = EcsConfigs.OopListCapacity - 1 -- 1023 usable IDs (0 = none)
+
 EcsConfigs.VisualStride = 3 -- 3 uint8 = 3 bytes
 EcsConfigs.PositionStride = 12
 EcsConfigs.OrientationStride = 12

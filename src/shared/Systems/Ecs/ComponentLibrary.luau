@@ -16,6 +16,14 @@ function ComponentLibrary.AddSettingsComponent(Id: number, EcsStorage: EcsTypes.
 	SettingsComponent.WriteSettings(Id, EcsStorage.Settings :: buffer, Bitfield)
 end
 
+function ComponentLibrary.SetOopId(OopId: number, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	SettingsComponent.WriteOopId(Id, EcsStorage.Settings :: buffer, OopId)
+end
+
+function ComponentLibrary.GetOopId(Id: number, EcsStorage: EcsTypes.EcsStorageTable): number
+	return SettingsComponent.ReadOopId(Id, EcsStorage.Settings :: buffer)
+end
+
 function ComponentLibrary.AddPositionComponent(
 	PositionVector: Vector3,
 	Id: number,

@@ -8,6 +8,10 @@ local OopList = require(script.OopList)
 
 local MaxOopObjects = EcsConfigs.MaxOopObjects
 local MaxEntities = EcsConfigs.MaxEntities
+local SettingsStride = EcsConfigs.SettingsStride
+
+-- bits 0..21 are the settings flags, the oop id lives above them (bits 22..31)
+local SettingsFlagsMask = bit32.lshift(1, EcsConfigs.OopIdBitOffset) - 1
 
 local NextOopId = 1
 local FreeOopIds: { number } = {}
@@ -20,9 +24,17 @@ export type OopLinker = typeof(setmetatable(
 		ClassName: string,
 		EcsStorage: EcsTypes.EcsStorageTable?,
 		OopList: { any },
+		FreedConnection: any?,
 	},
 	OopLinker
 ))
+
+-- a live entity always has some settings flag set (DEFAULT_SETTINGS has bit 0), and a freed or never used
+-- slot has all of them at 0. we look at the flags only, because the oop id bits alone don't make it alive
+local function IsEntityAlive(EntityId: number, Storage: EcsTypes.EcsStorageTable): boolean
+	local Raw = buffer.readu32(Storage.Settings :: buffer, (EntityId - 1) * SettingsStride)
+	return bit32.band(Raw, SettingsFlagsMask) ~= 0
+end
 
 local function AllocateOopId(): number?
 	if #FreeOopIds > 0 then
@@ -60,6 +72,12 @@ function OopLinker:AddOopObjectToEcs(
 
 	if EntityId < 1 or EntityId > MaxEntities then
 		warn("[OopLinker] EntityId out of range:", EntityId)
+		return nil
+	end
+
+	-- without this, writing the oop id into a dead slot makes Settings non zero and the renderer draws it again
+	if not IsEntityAlive(EntityId, Storage) then
+		warn("[OopLinker] EntityId is not alive:", EntityId)
 		return nil
 	end
 
@@ -113,28 +131,65 @@ function OopLinker:RemoveOopObjectFromEcs(EntityId: number, EcsStorage: EcsTypes
 	return true
 end
 
-function OopLinker:IsA(ObjectA: any, ObjectB: any, EcsStorage: EcsTypes.EcsStorageTable?): boolean
-	local ResolvedA = if type(ObjectA) == "number"
-		then self:GetOopObjectFromEcs(ObjectA, EcsStorage)
-		else ObjectA
-	local ResolvedB = if type(ObjectB) == "number"
-		then self:GetOopObjectFromEcs(ObjectB, EcsStorage)
-		else ObjectB
-
-	if type(ResolvedA) ~= "table" or type(ResolvedB) ~= "table" then
-		return false
+-- turns whatever IsA was given into a class name, or nil if it can't
+--   string -> already a class name, used as is
+--   number -> an entity id, so we look up the object linked to it
+--   table  -> an oop object, we read its ClassName
+local function ResolveClassName(
+	Linker: OopLinker,
+	Value: any,
+	EcsStorage: EcsTypes.EcsStorageTable?
+): string?
+	if type(Value) == "string" then
+		return Value
 	end
 
-	local ClassNameA = ResolvedA.ClassName
-	local ClassNameB = ResolvedB.ClassName
-	if type(ClassNameA) ~= "string" or type(ClassNameB) ~= "string" then
+	local Object = Value
+	if type(Value) == "number" then
+		Object = Linker:GetOopObjectFromEcs(Value, EcsStorage)
+	end
+
+	if type(Object) ~= "table" then
+		return nil
+	end
+
+	local ClassName = Object.ClassName
+	if type(ClassName) ~= "string" then
+		return nil
+	end
+
+	return ClassName
+end
+
+function OopLinker:IsA(ObjectA: any, ObjectB: any, EcsStorage: EcsTypes.EcsStorageTable?): boolean
+	local ClassNameA = ResolveClassName(self, ObjectA, EcsStorage)
+	local ClassNameB = ResolveClassName(self, ObjectB, EcsStorage)
+
+	if ClassNameA == nil or ClassNameB == nil then
 		return false
 	end
 
 	return ClassNameA == ClassNameB
 end
 
+-- hook this up to EcsStorage.EntityFreed so an entity that gets freed gives its oop slot back
+-- (without it the object stays in OopList forever and the 1023 slots slowly run out)
+function OopLinker:ConnectEntityFreed(Signal: any)
+	if self.FreedConnection then
+		self.FreedConnection:Disconnect()
+	end
+
+	self.FreedConnection = Signal:Connect(function(EntityId: number)
+		self:RemoveOopObjectFromEcs(EntityId)
+	end)
+end
+
 function OopLinker:Destroy()
+	if self.FreedConnection then
+		self.FreedConnection:Disconnect()
+		self.FreedConnection = nil
+	end
+
 	self.EcsStorage = nil
 end
 

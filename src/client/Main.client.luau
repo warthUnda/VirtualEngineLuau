@@ -30,6 +30,10 @@ local Count = EcsStorage.PopulateStorageFromWorkspace()
 print("[VirtualEngine] Loaded ECS entities from workspace:", Count)
 
 local OopLinkerInstance = OopLinker.new(EcsStorage.GetStorage())
+
+-- when an entity gets freed its oop slot has to be given back too
+OopLinkerInstance:ConnectEntityFreed(EcsStorage.EntityFreed)
+
 if Count > 0 then
 	local TargetEntityId = 1
 	local SimpleInstance = SimpleOopObject.new()
@@ -52,23 +56,40 @@ if Count > 0 then
 	end
 end
 
-local i = 1
+-- the entity that got registered right before the current one, so we have two to compare
+local PreviousHandle: EcsStorage.EntityHandle? = nil
+
 workspace.DescendantAdded:Connect(function(descendant)
-	if descendant:IsA("Part") then
-		EcsStorage.AddPart(descendant)
-		local SimpleInstance = SimpleOopObject.new()
-		local oopId = OopLinkerInstance:AddOopObjectToEcs(SimpleInstance, i)
-		local secondId = OopLinkerInstance:AddOopObjectToEcs(SimpleInstance, i + 1)
-
-		local oopInstance = OopLinkerInstance:GetOopObjectFromEcs(oopId, EcsStorage.GetStorage())
-		local secondinstance = OopLinker:GetOopObjectFromEcs(secondId, EcsStorage.GetStorage())
-
-		if OopLinkerInstance:IsA(oopInstance, secondinstance) then
-			secondinstance:SayHi()
-		end
-
-		i += 1
+	-- AddPart skips anything that isn't a BasePart, so it's fine to call it for every descendant.
+	-- it used to be inside the IsA("Part") check below, which meant MeshParts never got registered
+	if not EcsStorage.AddPart(descendant) then
+		return
 	end
+
+	if not descendant:IsA("Part") then
+		return
+	end
+
+	-- the entity id AddPart gave this part, not a counter, ids get reused now so a counter stops matching
+	local Handle = EcsStorage.GetHandleFromPart(descendant :: BasePart)
+	if not Handle then
+		return
+	end
+
+	OopLinkerInstance:AddOopObjectToEcs(SimpleOopObject.new(), Handle.Id)
+
+	-- only compare with the previous one if it's still the same entity and not a reused id
+	if PreviousHandle and EcsStorage.IsAlive(PreviousHandle) then
+		-- numbers here are entity ids, IsA looks up the oop object linked to each one
+		if OopLinkerInstance:IsA(PreviousHandle.Id, Handle.Id) then
+			local LinkedObject = OopLinkerInstance:GetOopObjectFromEcs(Handle.Id)
+			if LinkedObject then
+				LinkedObject:SayHi()
+			end
+		end
+	end
+
+	PreviousHandle = Handle
 end)
 
 local RendererInstance = Renderer.new()

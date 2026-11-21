@@ -1,3 +1,6 @@
+--!native
+--!optimize 2
+
 local DrawModule = {}
 
 local Lighting = game:GetService("Lighting")

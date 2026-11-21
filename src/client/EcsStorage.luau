@@ -1,6 +1,7 @@
 -- runs once
 local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
 local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
+local GoodSignal = require(game.ReplicatedStorage.Packages.GoodSignal)
 
 local MaxEntities = EcsConfigs.MaxEntities
 local SettingsStride = EcsConfigs.SettingsStride
@@ -27,6 +28,10 @@ local EcsStorageTable: EcsTypes.EcsStorageTable = {
 }
 
 local EcsModule = {} -- runs everytime the module is required
+
+-- fires (Id, Generation) right BEFORE an entity gets wiped, so listeners can still read its data
+-- the oop linker uses this to give its oop slot back
+EcsModule.EntityFreed = GoodSignal.new()
 
 local ComponentLibrary = require(game.ReplicatedStorage.Shared.Systems.Ecs.ComponentLibrary)
 
@@ -60,6 +65,9 @@ local function FreeEntity(Part: BasePart)
 	if not Id then
 		return
 	end
+
+	-- tell everyone first, the entity is still fully alive at this point
+	EcsModule.EntityFreed:Fire(Id, Generations[Id])
 
 	local Connection = PartConnections[Part]
 	if Connection then
@@ -148,6 +156,11 @@ local function RegisterPart(descendant: Instance): boolean
 end
 
 function EcsModule.PopulateStorageFromWorkspace(): number
+	-- everything alive is about to be thrown away, so tell listeners (oop slots need to be given back)
+	for Id in IdToPart do
+		EcsModule.EntityFreed:Fire(Id, Generations[Id])
+	end
+
 	-- throw away everything from the last time
 	for _, Connection in PartConnections do
 		Connection:Disconnect()

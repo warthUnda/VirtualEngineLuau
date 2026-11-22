@@ -6,92 +6,88 @@ if not game:IsLoaded() then
 end
 
 local ClientFolder = script.Parent
+local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+local SystemsFolder = SharedFolder:WaitForChild("Systems")
+
 local EcsStorage = require(ClientFolder.EcsStorage)
 local Player = require(ClientFolder.Player)
 local Combat = require(ClientFolder.Combat)
-local Renderer = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems"):WaitForChild("Render"))
-local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
-local OopLinker = require(game.ReplicatedStorage.Shared.Systems.OopLinker)
-local HealthBar = require(script.Parent.HealthBar)
+local Renderer = require(SystemsFolder:WaitForChild("Render"))
+local BVH = require(SystemsFolder:WaitForChild("Bvh"))
+local ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
+local SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("SettingsComponent"))
+local VerticeFile = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("VerticeFile"))
+local HealthBar = require(ClientFolder.HealthBar)
 
-local SimpleOopObject = {}
-SimpleOopObject.__index = SimpleOopObject
+local function BuildBvhFromStorage(): BVH.Node?
+	local Storage = EcsStorage.GetStorage()
+	local EntityCount = EcsStorage.GetEntityCount()
+	local Triangles: { BVH.Triangle } = {}
 
-function SimpleOopObject.new()
-	local self = setmetatable({
-		ClassName = "SimpleOopObject",
-	}, SimpleOopObject)
-	return self
-end
+	for EntityId = 1, EntityCount do
+		local Settings = ComponentLibrary.ReadSettingsComponent(EntityId, Storage)
+		if bit32.band(Settings, SettingsComponent.RenderMask) ~= SettingsComponent.RenderMask then
+			continue
+		end
 
-function SimpleOopObject:SayHi()
-	print("hi")
+		local Size = ComponentLibrary.ReadSizeComponent(EntityId, Storage)
+		if Size.X <= 0 or Size.Y <= 0 or Size.Z <= 0 then
+			continue
+		end
+
+		local ShapeId = bit32.band(bit32.rshift(Settings, SettingsComponent.ShapeIdBitOffset), SettingsComponent.MaxShapeId)
+		local ShapeMesh = VerticeFile.GetShapeData(ShapeId)
+
+		local Position = ComponentLibrary.ReadPositionComponent(EntityId, Storage)
+		local RightVector, UpVector, LookVector = ComponentLibrary.ReadDirectionComponent(EntityId, Storage)
+		local HalfSize = Size * 0.5
+		local WorldRight = RightVector * HalfSize.X
+		local WorldUp = UpVector * HalfSize.Y
+		local WorldLook = LookVector * HalfSize.Z
+
+		local WorldVertices = table.create(ShapeMesh.VertexCount) :: { Vector3 }
+		for VertexIndex = 1, ShapeMesh.VertexCount do
+			local LocalVert = ShapeMesh.LocalVertices[VertexIndex]
+			WorldVertices[VertexIndex] = Position
+				+ WorldRight * LocalVert.x
+				+ WorldUp * LocalVert.y
+				+ WorldLook * LocalVert.z
+		end
+
+		for _, Face in ShapeMesh.Faces do
+			local V0 = WorldVertices[(Face.V0ByteOffset // 12) + 1]
+			local V1 = WorldVertices[(Face.V1ByteOffset // 12) + 1]
+			local V2 = WorldVertices[(Face.V2ByteOffset // 12) + 1]
+			table.insert(Triangles, BVH.NewTriangle(V0, V1, V2))
+
+			if Face.V3ByteOffset >= 0 then
+				local V3 = WorldVertices[(Face.V3ByteOffset // 12) + 1]
+				table.insert(Triangles, BVH.NewTriangle(V0, V2, V3))
+			end
+		end
+	end
+
+	if #Triangles == 0 then
+		return nil
+	end
+
+	return BVH.Build(Triangles)
 end
 
 local Count = EcsStorage.PopulateStorageFromWorkspace()
 print("[VirtualEngine] Loaded ECS entities from workspace:", Count)
 
-local OopLinkerInstance = OopLinker.new(EcsStorage.GetStorage())
-
--- freed entities have to give their oop slot back
-OopLinkerInstance:ConnectEntityFreed(EcsStorage.EntityFreed)
-
-if Count > 0 then
-	local TargetEntityId = 1
-	local SimpleInstance = SimpleOopObject.new()
-	local OopId = OopLinkerInstance:AddOopObjectToEcs(SimpleInstance, TargetEntityId)
-
-	if OopId then
-		local LinkedObject = OopLinkerInstance:GetOopObjectFromEcs(TargetEntityId)
-		if LinkedObject then
-			LinkedObject:SayHi()
-		end
-
-		local PositionBuffer = EcsStorage.GetStorage().Position
-		local PositionOffset = (TargetEntityId - 1) * EcsConfigs.PositionStride
-		local EntityPosition = Vector3.new(
-			buffer.readf32(PositionBuffer, PositionOffset),
-			buffer.readf32(PositionBuffer, PositionOffset + 4),
-			buffer.readf32(PositionBuffer, PositionOffset + 8)
-		)
-		print("[VirtualEngine] ECS entity position:", EntityPosition)
-	end
-end
-
--- the entity registered right before this one, so we have two to compare
-local PreviousHandle: EcsStorage.EntityHandle? = nil
+local BvhRoot = BuildBvhFromStorage()
+local BvhDirty = false
 
 workspace.DescendantAdded:Connect(function(descendant)
-	-- AddPart ignores anything that isn't a BasePart so we can call it on everything
-	-- (it used to sit inside the IsA("Part") check so MeshParts never got registered)
-	if not EcsStorage.AddPart(descendant) then
-		return
+	if EcsStorage.AddPart(descendant) then
+		BvhDirty = true
 	end
+end)
 
-	if not descendant:IsA("Part") then
-		return
-	end
-
-	-- use the real entity id, ids get reused now so a counter doesn't match anymore
-	local Handle = EcsStorage.GetHandleFromPart(descendant :: BasePart)
-	if not Handle then
-		return
-	end
-
-	OopLinkerInstance:AddOopObjectToEcs(SimpleOopObject.new(), Handle.Id)
-
-	-- only compare if the previous one is still the same entity
-	if PreviousHandle and EcsStorage.IsAlive(PreviousHandle) then
-		-- these are entity ids, IsA looks up the oop object of each
-		if OopLinkerInstance:IsA(PreviousHandle.Id, Handle.Id) then
-			local LinkedObject = OopLinkerInstance:GetOopObjectFromEcs(Handle.Id)
-			if LinkedObject then
-				LinkedObject:SayHi()
-			end
-		end
-	end
-
-	PreviousHandle = Handle
+EcsStorage.EntityFreed:Connect(function()
+	BvhDirty = true
 end)
 
 local RendererInstance = Renderer.New({
@@ -110,4 +106,18 @@ RunService.RenderStepped:Connect(function(dt: number)
 	EcsStorage.UpdateMovingParts()
 	PlayerInstance:Step(dt)
 	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
+
+	if BvhDirty then
+		BvhRoot = BuildBvhFromStorage()
+		BvhDirty = false
+	end
+
+	local Camera = workspace.CurrentCamera
+	if BvhRoot and Camera then
+		local CameraCFrame = Camera.CFrame
+		local Hit = BVH.raycast(BvhRoot, CameraCFrame.Position, CameraCFrame.LookVector)
+		if Hit then
+			print("hi")
+		end
+	end
 end)

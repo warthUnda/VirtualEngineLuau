@@ -45,6 +45,7 @@ SettingsComponent.ShouldRenderMask = SHOULD_RENDER_MASK
 SettingsComponent.HasOopMask = HAS_OOP_MASK
 -- drawn only when both of these are set
 SettingsComponent.RenderMask = bit32.bor(ALIVE_MASK, SHOULD_RENDER_MASK)
+SettingsComponent.ShapeIdBitOffset = SHAPE_ID_BIT_OFFSET
 SettingsComponent.MaxShapeId = MAX_SHAPE_ID
 
 local function ReadRaw(Id: number, BitfieldBuffer: buffer): number
@@ -65,6 +66,10 @@ function SettingsComponent.WriteSettings(Id: number, BitfieldBuffer: buffer, Bit
 	Flags = bit32.band(Flags, bit32.bnot(HAS_OOP_MASK))
 
 	WriteRaw(Id, BitfieldBuffer, bit32.bor(Flags, Kept))
+end
+
+function SettingsComponent.ReadSettings(Id: number, BitfieldBuffer: buffer): number
+	return ReadRaw(Id, BitfieldBuffer)
 end
 
 -- zeroes everything, alive bit included

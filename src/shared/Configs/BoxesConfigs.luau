@@ -1,0 +1,3 @@
+local BvhConfig = {}
+
+return BvhConfig

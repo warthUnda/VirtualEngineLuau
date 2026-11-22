@@ -2,10 +2,14 @@
 -- the numbers come from Combat (the server), the client never decides health
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
-local DamageConfigs = require(game.ReplicatedStorage.Shared.Configs.DamageConfigs)
-local Combat = require(script.Parent.Combat)
+local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
+local ClientGameplay = script.Parent.Parent
+
+local DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
+local Combat = require(ClientGameplay:WaitForChild("Combat"))
 
 local MaxHealth = DamageConfigs.MaxHealth
 

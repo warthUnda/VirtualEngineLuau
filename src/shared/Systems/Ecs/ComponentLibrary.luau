@@ -1,6 +1,6 @@
 local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
 local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
-local SettingsComponent = require(script.Parent.SettingsComponent)
+local SettingsComponent = require(script.Parent)
 
 local VisualStride = EcsConfigs.VisualStride
 local PositionStride = EcsConfigs.PositionStride

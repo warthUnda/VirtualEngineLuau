@@ -3,11 +3,16 @@
 -- who got hit and how much is all worked out here
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
 
-local DamageConfigs = require(game.ReplicatedStorage.Shared.Configs.DamageConfigs)
-local Packets = require(game.ReplicatedStorage.Shared.Network.Packets)
-local InputValidator = require(script.Parent.InputValidator)
-local ValidationConfigs = require(script.Parent.ValidationConfigs)
+local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
+local ServerFolder = ServerScriptService:WaitForChild("Server")
+
+local DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
+local Packets = require(SharedGameplay:WaitForChild("Network"):WaitForChild("Packets"))
+local InputValidator = require(ServerFolder:WaitForChild("InputValidator"))
+local ValidationConfigs = require(ServerFolder:WaitForChild("ValidationConfigs"))
 
 local MaxHealth = DamageConfigs.MaxHealth
 local AttackDamage = DamageConfigs.AttackDamage

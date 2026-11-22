@@ -1,5 +1,9 @@
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local ServerGameplay = ServerScriptService:WaitForChild("ServerGameplay")
+
 local InputValidator = require(script.Parent.InputValidator)
-local DamageService = require(script.Parent.DamageService)
+local DamageService = require(ServerGameplay:WaitForChild("Combat"):WaitForChild("DamageService"))
 
 -- validator first so its cleanup is connected before any packets can come in
 InputValidator.Start()

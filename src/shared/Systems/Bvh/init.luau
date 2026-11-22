@@ -11,6 +11,10 @@
 	Ray formula:  point = origin + direction * t
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local BvhConfigs = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("BvhConfigs"))
+
 local BVH = {}
 
 export type Triangle = {
@@ -35,8 +39,9 @@ export type Hit = {
 	triangle: Triangle,
 }
 
-local MAX_TRIS_PER_LEAF = 4
-local EPSILON = 1e-6
+local MAX_TRIS_PER_LEAF = BvhConfigs.MaxTrisPerLeaf
+local EPSILON = BvhConfigs.Epsilon
+local DEFAULT_MAX_DISTANCE = BvhConfigs.DefaultMaxDistance
 
 ----------------------------------------------------------------------
 -- Triangles
@@ -209,7 +214,7 @@ function BVH.raycast(root: Node, origin: Vector3, direction: Vector3, maxDistanc
 	local dir = direction.Unit -- normalized, so t is a real distance
 	local invDir = Vector3.new(1 / dir.X, 1 / dir.Y, 1 / dir.Z)
 
-	local best: Best = { t = maxDistance or math.huge, triangle = nil }
+	local best: Best = { t = maxDistance or DEFAULT_MAX_DISTANCE, triangle = nil }
 	traverse(root, origin, dir, invDir, best)
 
 	local tri = best.triangle

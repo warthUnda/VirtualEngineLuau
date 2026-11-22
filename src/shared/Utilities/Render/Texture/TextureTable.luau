@@ -4,21 +4,22 @@
 
 --[=[
 	@class TextureTable
-	Central texture registry and URL translator.
+	Central texture registry, URL translator, and RGBA buffer decoder/resampler.
 	Maintains bidirectional ID/name/URL mappings, deduplicates URLs, and caches
 	decoded 64x64 RGBA pixel buffers for the software renderer.
 ]=]
 
 -- Services --
+const AssetService = game:GetService("AssetService") :: AssetService
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
 -- Libraries --
 const RenderConfig =
 	require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("RenderConfig"))
-const TextureHelper = require(script.Parent.TextureHelper)
 
 -- Configs --
 const TEXTURE_SIZE = RenderConfig.TextureSize :: number
+const MAX_TEXTURE_ID = RenderConfig.MaxTextureRegistryId :: number
 
 export type TextureEntry = {
 	Id: number,
@@ -41,7 +42,7 @@ TextureTable.CachedBuffers = {} :: { [number]: buffer }
 
 -- Functions --
 -- ============================================================================
--- 1. TEXTURE TRANSLATOR, DEDUPLICATED URL REGISTRY & 64x64 BUFFER CACHE
+-- 1. URL NORMALIZATION, BUFFER RESAMPLING & EDITABLEIMAGE DECODING
 -- ============================================================================
 
 --[=[
@@ -54,13 +55,76 @@ function TextureTable.NormalizeUrl(RawUrl: string): string
 end
 
 --[=[
+	Resamples a source RGBA pixel buffer to a square TargetSize x TargetSize buffer using nearest-neighbor sampling.
+	@param SourceBuffer buffer -- Source RGBA pixel buffer.
+	@param SourceWidth number -- Source image width in pixels.
+	@param SourceHeight number -- Source image height in pixels.
+	@param TargetSize number -- Target square texture size in texels.
+	@return buffer -- Resampled RGBA pixel buffer.
+]=]
+function TextureTable.ResampleTextureBuffer(
+	SourceBuffer: buffer,
+	SourceWidth: number,
+	SourceHeight: number,
+	TargetSize: number
+): buffer
+	const SafeTargetSize = math.max(1, math.floor(TargetSize)) :: number
+	const DestBuffer = buffer.create(SafeTargetSize * SafeTargetSize * 4) :: buffer
+	if
+		typeof(SourceBuffer) ~= "buffer"
+		or SourceWidth <= 0
+		or SourceHeight <= 0
+		or buffer.len(SourceBuffer) < SourceWidth * SourceHeight * 4
+	then
+		return DestBuffer
+	end
+	if SourceWidth == SafeTargetSize and SourceHeight == SafeTargetSize then
+		return SourceBuffer
+	end
+
+	const ScaleX = SourceWidth / SafeTargetSize :: number
+	const ScaleY = SourceHeight / SafeTargetSize :: number
+
+	for DestY = 0, SafeTargetSize - 1 do
+		const SourceY = math.min(SourceHeight - 1, math.floor(DestY * ScaleY)) :: number
+		const SourceRowOffset = SourceY * SourceWidth * 4 :: number
+		const DestRowOffset = DestY * SafeTargetSize * 4 :: number
+
+		for DestX = 0, SafeTargetSize - 1 do
+			const SourceX = math.min(SourceWidth - 1, math.floor(DestX * ScaleX)) :: number
+			const Texel = buffer.readu32(SourceBuffer, SourceRowOffset + SourceX * 4) :: number
+			buffer.writeu32(DestBuffer, DestRowOffset + DestX * 4, Texel)
+		end
+	end
+
+	return DestBuffer
+end
+
+--[=[
 	Decodes a raw Roblox texture URL into a 64x64 RGBA buffer using the renderer's EditableImage pipeline.
 	@param RawUrl string -- Raw Roblox asset URL.
 	@return (buffer?, boolean) -- Decoded 64x64 RGBA buffer (or nil if empty/failed), and true if decoded.
 ]=]
 function TextureTable.DecodeRawUrl(RawUrl: string): (buffer?, boolean)
-	return TextureHelper.DecodeUrlToBuffer(RawUrl, TEXTURE_SIZE)
+	if RawUrl == "" then
+		return nil, false
+	end
+	const Success: boolean, LoadedResult: any = pcall(function()
+		return AssetService:CreateEditableImageAsync(Content.fromUri(RawUrl))
+	end)
+	if not Success or not LoadedResult then
+		return nil, false
+	end
+	const EditableImg = LoadedResult :: EditableImage
+	const ImageSize = EditableImg.Size :: Vector2
+	const RawPixels = EditableImg:ReadPixelsBuffer(Vector2.zero, ImageSize) :: buffer
+	EditableImg:Destroy()
+	return TextureTable.ResampleTextureBuffer(RawPixels, ImageSize.X, ImageSize.Y, TEXTURE_SIZE), true
 end
+
+-- ============================================================================
+-- 2. DEDUPLICATED TEXTURE REGISTRY & ID/NAME/BUFFER TRANSLATION
+-- ============================================================================
 
 --[=[
 	Clears all dynamic entries from TextureTable before scanning Workspace decals.
@@ -133,7 +197,7 @@ function TextureTable.RegisterEntryWithId(
 		type(TextureId) ~= "number"
 		or TextureId ~= TextureId
 		or TextureId < 1
-		or TextureId > 255
+		or TextureId > MAX_TEXTURE_ID
 		or TextureId % 1 ~= 0
 		or type(RawUrl) ~= "string"
 	then
@@ -142,6 +206,7 @@ function TextureTable.RegisterEntryWithId(
 	if TextureName ~= nil and type(TextureName) ~= "string" then
 		TextureName = nil
 	end
+
 	const NormalizedUrl = TextureTable.NormalizeUrl(RawUrl)
 	if NormalizedUrl == "" then
 		return TextureTable.CachedBuffers[TextureId], false
@@ -219,43 +284,43 @@ function TextureTable.GetRegisteredIds(): { number }
 end
 
 --[=[
-	Translates a numeric ECS TextureId into its registered texture name.
-	@param TextureId number -- Numeric TextureId stored in the ECS Properties bitfield.
-	@return string -- Texture name (empty string if unknown).
+	Translates a numeric TextureId to its registered human-readable name.
+	@param TextureId number -- Registered numeric TextureId.
+	@return string -- Registered texture name, or empty string if unknown.
 ]=]
 function TextureTable.TranslateIdToName(TextureId: number): string
 	return TextureTable.IdToName[TextureId] or ""
 end
 
 --[=[
-	Translates a texture name into its numeric ECS TextureId.
+	Translates a registered texture name to its numeric TextureId.
 	@param TextureName string -- Registered texture name.
-	@return number -- Numeric TextureId (0 if not registered).
+	@return number -- Registered numeric TextureId, or 0 if unknown.
 ]=]
 function TextureTable.TranslateNameToId(TextureName: string): number
 	return TextureTable.NameToId[TextureName] or 0
 end
 
 --[=[
-	Returns the cached 64x64 RGBA texture buffer for a given TextureId, or nil if not cached.
-	@param TextureId number -- Numeric TextureId from the ECS Properties bitfield.
-	@return buffer? -- Cached 64x64 RGBA pixel buffer (or nil).
+	Retrieves the cached 64x64 RGBA buffer for a registered TextureId.
+	@param TextureId number -- Registered numeric TextureId.
+	@return buffer? -- Cached RGBA buffer, or nil if not decoded.
 ]=]
 function TextureTable.GetTextureBuffer(TextureId: number): buffer?
 	return TextureTable.CachedBuffers[TextureId]
 end
 
 --[=[
-	Returns the table of all cached 64x64 RGBA texture buffers keyed by TextureId.
-	@return { [number]: buffer } -- Cached texture buffer map.
+	Returns the internal map of all cached texture buffers keyed by TextureId.
+	@return { [number]: buffer } -- Map of TextureId to RGBA buffers.
 ]=]
 function TextureTable.GetAllCachedBuffers(): { [number]: buffer }
 	return TextureTable.CachedBuffers
 end
 
 --[=[
-	Returns the monotonic cache version incremented whenever CachedBuffers is updated or reset.
-	@return number -- Current texture cache version counter.
+	Returns the monotonically incremented texture cache version counter.
+	@return number -- Current cache version integer.
 ]=]
 function TextureTable.GetVersion(): number
 	return CacheVersion

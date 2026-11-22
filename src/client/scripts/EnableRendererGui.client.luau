@@ -5,7 +5,7 @@
 --[=[
 	@class EnableRendererGui.client
 	Disables legacy static StarterGui placeholders on the client, ensuring the self-created
-	ScreenGui and ImageLabel managed by RenderService serve as the sole active render viewport.
+	ScreenGui and ImageLabel managed by Renderer serve as the sole active render viewport.
 ]=]
 
 -- Services --
@@ -18,7 +18,7 @@ const LegacyStarterGui = PlayerGui:FindFirstChild("ScreenGui")
 
 -- Functions --
 -- ============================================================================
--- 1. DISABLE LEGACY STARTERGUI PLACEHOLDER (RENDER SERVICE CREATES ITS OWN GUI)
+-- 1. DISABLE LEGACY STARTERGUI PLACEHOLDER (RENDERER CREATES ITS OWN GUI)
 -- ============================================================================
 
 if LegacyStarterGui and LegacyStarterGui:IsA("ScreenGui") then

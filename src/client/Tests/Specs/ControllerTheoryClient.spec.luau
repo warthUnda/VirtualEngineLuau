@@ -30,14 +30,14 @@ return function()
 	-- Libraries --
 	const ECSMain = require(SharedFolder:WaitForChild("ECSMain"))
 	const CameraLibrary = require(RenderRoot:WaitForChild("Camera"):WaitForChild("CameraLibrary"))
-	const RenderService = require(RenderRoot:WaitForChild("Core"):WaitForChild("RenderService"))
+	const Renderer = require(RenderRoot)
 	const ControllerTheory = require(ControllerTheoryRoot)
 	const ResourceController = ControllerTheory.ResourceController
 	const PhysicsRep = ControllerTheory.PhysicsRep
 	const RenderingRep = ControllerTheory.RenderingRep
 
 	describe("1. Client Renderer Dynamic Resolution Scaling & Controller Feedback", function()
-		it("should dynamically lower RenderService resolution when controller score drops and restore at 100", function()
+		it("should dynamically lower Renderer resolution when controller score drops and restore at 100", function()
 			ResourceController.Reset()
 			ResourceController.SetEnabled(true)
 
@@ -45,7 +45,7 @@ return function()
 			const CustomCam = CameraLibrary.New(CFrame.new(0, 5, 20), 70)
 			const MountContainer = Instance.new("Folder")
 
-			const RendererObj = RenderService.New({
+			const RendererObj = Renderer.New({
 				Width = 320,
 				Height = 240,
 				Storage = IsolatedStorage,
@@ -75,8 +75,8 @@ return function()
 			expect(RendererObj.RowToWorker).to.equal(InitialRowToWorker)
 			expect(RendererObj.StagedTriangles).to.equal(InitialStagedTriangles)
 
-			const BoundImg = RendererObj:GetEditableImage()
-			const BoundLabel = RendererObj:GetImageLabel()
+			const BoundImg = RendererObj.EditableImage
+			const BoundLabel = RendererObj.ImageLabel
 			if BoundImg then
 				expect(BoundImg.Size.X).to.equal(320)
 				expect(BoundImg.Size.Y).to.equal(240)
@@ -110,7 +110,7 @@ return function()
 			const CustomCam = CameraLibrary.New(CFrame.new(0, 5, 20), 70)
 			const MountContainer = Instance.new("Folder")
 
-			const RendererObj = RenderService.New({
+			const RendererObj = Renderer.New({
 				Width = 320,
 				Height = 240,
 				Storage = IsolatedStorage,

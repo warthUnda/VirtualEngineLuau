@@ -16,7 +16,7 @@ local ControllerTheoryConfig = {}
 
 -- Frame Target & Runtime Resource Weights --
 
-ControllerTheoryConfig.ControllerEnabled = true :: boolean
+ControllerTheoryConfig.ControllerEnabled = false :: boolean
 -- Enables or disables closed-loop ControllerTheory resource throttling; when false, scores stay locked at ControllerMaxScore.
 
 ControllerTheoryConfig.ControllerTargetFPS = 60 :: number

@@ -260,13 +260,20 @@ return function()
 			buffer.writeu32(TexBuf, 48, 0xFF808080) -- ~50% grayscale shade
 			buffer.writeu32(TexBuf, 52, 1)
 
-			TileRasterizerMath.RasterizeBandDual(
-				UntexBuf, UNTEXTURED_STRIDE * 2,
-				TexBuf, TEXTURED_STRIDE,
-				{ [1] = SolidTex }, 4, 4,
-				Width, Height,
-				BandPix, 0, Height - 1
-			)
+			TileRasterizerMath.RasterizeBandDual({
+				UntexBuf = UntexBuf,
+				UntexBytes = UNTEXTURED_STRIDE * 2,
+				TexBuf = TexBuf,
+				TexBytes = TEXTURED_STRIDE,
+				TextureBuffers = { [1] = SolidTex },
+				TextureWidth = 4,
+				TextureHeight = 4,
+				ActiveWidth = Width,
+				ActiveHeight = Height,
+				BandPixelBuf = BandPix,
+				BandStartY = 0,
+				BandEndY = Height - 1,
+			})
 
 			-- Lower-left (x=10, y=50): front green wins over occluded back red
 			expect(buffer.readu32(BandPix, (50 * Width + 10) * 4)).to.equal(0xFF00FF00)

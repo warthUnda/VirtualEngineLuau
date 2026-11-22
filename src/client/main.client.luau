@@ -30,7 +30,10 @@ const PhysicsController =
 const PlayerController =
 	require(Utilities:WaitForChild("Player"):WaitForChild("Controller"):WaitForChild("PlayerController"))
 const ViewCulling = require(Utilities:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("ViewCulling"))
-const RenderLibrary = require(Utilities:WaitForChild("Render"):WaitForChild("RenderLibrary"))
+const Renderer = require(Utilities:WaitForChild("Render"))
+
+-- Variables --
+const ActiveRenderer = Renderer.New()
 
 -- Functions --
 -- ============================================================================
@@ -40,7 +43,7 @@ const RenderLibrary = require(Utilities:WaitForChild("Render"):WaitForChild("Ren
 ResourceController.Initialize()
 PhysicsController.InitializePhysics()
 PlayerController.Initialize()
-RenderLibrary.Init()
+ActiveRenderer:Init()
 
 -- ============================================================================
 -- 2. MAIN LOOP - SIMULATE PHYSICS & DRAW FRAME
@@ -55,7 +58,7 @@ while true do
 	ViewCulling.StepObserverSync(DeltaTime, PhysicsController.GetPlayerPosition())
 	debug.profileend()
 	debug.profilebegin("Render all instances")
-	RenderLibrary.DrawFrame()
+	ActiveRenderer:DrawFrame()
 	debug.profileend()
 	ResourceController.EndFrame(DeltaTime)
 end

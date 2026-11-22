@@ -19,6 +19,7 @@ const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 -- Libraries --
 const SystemsConfigs = require(SharedFolder:WaitForChild("SystemsConfigs"))
 const ECSMain = require(SharedFolder:WaitForChild("ECSMain"))
+const RenderMath = require(SharedFolder:WaitForChild("Utilities"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("RenderMath"))
 const WorkerPartitionHelper = require(script.Parent:WaitForChild("WorkerPartitionHelper"))
 
 -- Configs --
@@ -29,10 +30,11 @@ const COMPONENT_STRIDE = SystemsConfigs.ECSComponentStride :: number
 const DIRECTION_STRIDE = SystemsConfigs.ECSDirectionStride :: number
 const VISUAL_STRIDE = SystemsConfigs.ECSVisualStride :: number
 const PROPERTIES_STRIDE = SystemsConfigs.ECSPropertiesStride :: number
+const MAX_WORKER_SLOTS = SystemsConfigs.MaxWorkerSlots :: number
 
 -- Tables --
-const StageChunkCounts = table.create(16, 0) :: { number }
-const CachedStageChunkCap = table.create(16, 0) :: { number }
+const StageChunkCounts = table.create(MAX_WORKER_SLOTS, 0) :: { number }
+const CachedStageChunkCap = table.create(MAX_WORKER_SLOTS, 0) :: { number }
 const CachedPosSlices = {} :: { buffer }
 const CachedSizeSlices = {} :: { buffer }
 const CachedDirSlices = {} :: { buffer }
@@ -47,6 +49,11 @@ local RenderWorkerGateway = {}
 
 --[=[
 	Creates the renderer `ScreenGui`, `ImageLabel`, and `EditableImage` viewport target.
+	@param TargetParent Instance? -- Optional parent instance (defaults to LocalPlayer.PlayerGui).
+	@param Width number -- Initial viewport width in pixels.
+	@param Height number -- Initial viewport height in pixels.
+	@param GuiName string -- Name assigned to the created ScreenGui.
+	@return (ScreenGui, ImageLabel, EditableImage) -- Created display GUI instances.
 ]=]
 function RenderWorkerGateway.CreateDisplayGui(
 	TargetParent: Instance?,
@@ -91,20 +98,19 @@ end
 
 --[=[
 	Binds `Controller` Actor message listeners for Pass-1 staged geometry and Pass-2 rendered bands.
+	@param BindWorkers boolean -- When false, returns an empty actor list without binding Actor listeners.
+	@param OnStageReturned (number, number, buffer, buffer, number, buffer, buffer, number, buffer, number) -> () -- Pass-1 chunk callback.
+	@param OnBandReturned (number, number, number, number?, number?) -> () -- Pass-2 band completion callback.
+	@param GetActiveFrameAndImage () -> (number, EditableImage?) -- Accessor returning active frame ID and target EditableImage.
+	@return { Actor } -- Discovered parallel worker Actors (empty when BindWorkers is false).
 ]=]
 function RenderWorkerGateway.InitializeWorkers(
 	BindWorkers: boolean,
 	OnStageReturned: (
-		ChunkIdx: number,
-		FrameId: number,
-		UntexTris: buffer,
-		UntexBounds: buffer,
-		UntexCount: number,
-		TexTris: buffer,
-		TexBounds: buffer,
-		TexCount: number,
-		RowWorkDiff: buffer,
-		StageElapsed: number
+		ChunkIdx: number, FrameId: number,
+		UntexTris: buffer, UntexBounds: buffer, UntexCount: number,
+		TexTris: buffer, TexBounds: buffer, TexCount: number,
+		RowWorkDiff: buffer, StageElapsed: number
 	) -> (),
 	OnBandReturned: (FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, BandStartY: number?, BandEndY: number?) -> (),
 	GetActiveFrameAndImage: () -> (number, EditableImage?)
@@ -158,6 +164,8 @@ end
 
 --[=[
 	Broadcasts decoded texture buffers to all parallel worker Actors.
+	@param WorkerActors { Actor } -- Target parallel worker Actor list.
+	@param LoadedTextureBuffers { [number]: buffer } -- Map of TextureId to RGBA texel buffers.
 ]=]
 function RenderWorkerGateway.BroadcastTextures(
 	WorkerActors: { Actor },
@@ -170,24 +178,18 @@ end
 
 --[=[
 	Dispatches weighted contiguous front-to-back ECS entity chunks across parallel workers for Pass 1.
+	@param WorkerActors { Actor } -- Target parallel worker Actor list.
+	@param Storage ECSMain.ECSStorage -- Source render ECS storage.
+	@param EntityCount number -- Total active entities to slice across workers.
+	@param Cam RenderMath.CameraFrame -- Active camera basis and projection frustum data.
+	@param FrameId number -- Monotonic frame identifier.
+	@return number -- Number of stage chunks dispatched.
 ]=]
 function RenderWorkerGateway.DispatchStageChunks(
 	WorkerActors: { Actor },
 	Storage: ECSMain.ECSStorage,
 	EntityCount: number,
-	CamPosVec: vector,
-	CamRightVec: vector,
-	CamUpVec: vector,
-	CamLookVec: vector,
-	FocalLength: number,
-	GuardBandX: number,
-	GuardBandY: number,
-	PlaneLeft: vector,
-	PlaneRight: vector,
-	PlaneBottom: vector,
-	PlaneTop: vector,
-	ActiveWidth: number,
-	ActiveHeight: number,
+	Cam: RenderMath.CameraFrame,
 	FrameId: number
 ): number
 	const WorkerCount = #WorkerActors :: number
@@ -235,10 +237,7 @@ function RenderWorkerGateway.DispatchStageChunks(
 			"Stage Entities",
 			i,
 			PosSlice, SizeSlice, DirSlice, VisSlice, PropSlice, ChunkCount,
-			CamPosVec, CamRightVec, CamUpVec, CamLookVec,
-			FocalLength, GuardBandX, GuardBandY,
-			PlaneLeft, PlaneRight, PlaneBottom, PlaneTop,
-			ActiveWidth, ActiveHeight, FrameId
+			Cam, FrameId
 		)
 		StartIdx += ChunkCount
 	end
@@ -248,6 +247,16 @@ end
 
 --[=[
 	Dispatches scattered dual-stream triangle slices and equal-cost screen bands to parallel workers.
+	@param WorkerActors { Actor } -- Target parallel worker Actor list.
+	@param UntexSlices { buffer } -- Per-worker untextured triangle stream buffers.
+	@param UntexBytes { number } -- Per-worker untextured payload byte lengths.
+	@param TexSlices { buffer } -- Per-worker textured triangle stream buffers.
+	@param TexBytes { number } -- Per-worker textured payload byte lengths.
+	@param BandStarts { number } -- Per-worker inclusive starting scanline Y indices.
+	@param BandEnds { number } -- Per-worker inclusive ending scanline Y indices.
+	@param FrameId number -- Monotonic frame identifier.
+	@param ActiveWidth number -- Active frame width in pixels.
+	@param ActiveHeight number -- Active frame height in pixels.
 ]=]
 function RenderWorkerGateway.DispatchTileBands(
 	WorkerActors: { Actor },

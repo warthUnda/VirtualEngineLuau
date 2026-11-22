@@ -78,12 +78,22 @@ return function()
 			const OutTSlices = {} :: { buffer }
 			const OutTBytes = { 0, 0 } :: { number }
 
-			WorkerPartitionHelper.ScatterDualChunksToWorkers(
-				{ UTris }, { UBounds }, { 3 },
-				{ buffer.create(0) }, { buffer.create(0) }, { 0 },
-				1, RowToWorker, 100, 2,
-				OutUSlices, OutUBytes, OutTSlices, OutTBytes
-			)
+			WorkerPartitionHelper.ScatterDualChunksToWorkers({
+				ChunkUntexTris = { UTris },
+				ChunkUntexBounds = { UBounds },
+				ChunkUntexCounts = { 3 },
+				ChunkTexTris = { buffer.create(0) },
+				ChunkTexBounds = { buffer.create(0) },
+				ChunkTexCounts = { 0 },
+				ChunkCount = 1,
+				RowToWorker = RowToWorker,
+				ActiveHeight = 100,
+				WorkerCount = 2,
+				OutUntexSlices = OutUSlices,
+				OutUntexBytes = OutUBytes,
+				OutTexSlices = OutTSlices,
+				OutTexBytes = OutTBytes,
+			})
 			const FirstSliceRef = OutUSlices[1]
 			expect(OutUBytes[1]).to.equal(96)
 			expect(OutUBytes[2]).to.equal(32)
@@ -93,12 +103,22 @@ return function()
 			expect(buffer.readu32(OutUSlices[2], 0 + 24)).to.equal(0xFF000003)
 
 			-- Second call with identical byte counts must reuse the exact buffer instance
-			WorkerPartitionHelper.ScatterDualChunksToWorkers(
-				{ UTris }, { UBounds }, { 3 },
-				{ buffer.create(0) }, { buffer.create(0) }, { 0 },
-				1, RowToWorker, 100, 2,
-				OutUSlices, OutUBytes, OutTSlices, OutTBytes
-			)
+			WorkerPartitionHelper.ScatterDualChunksToWorkers({
+				ChunkUntexTris = { UTris },
+				ChunkUntexBounds = { UBounds },
+				ChunkUntexCounts = { 3 },
+				ChunkTexTris = { buffer.create(0) },
+				ChunkTexBounds = { buffer.create(0) },
+				ChunkTexCounts = { 0 },
+				ChunkCount = 1,
+				RowToWorker = RowToWorker,
+				ActiveHeight = 100,
+				WorkerCount = 2,
+				OutUntexSlices = OutUSlices,
+				OutUntexBytes = OutUBytes,
+				OutTexSlices = OutTSlices,
+				OutTexBytes = OutTBytes,
+			})
 			expect(OutUSlices[1]).to.equal(FirstSliceRef)
 		end)
 

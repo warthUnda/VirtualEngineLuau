@@ -32,7 +32,10 @@ const PLAYER_EYE_OFFSET = SystemsConfigs.CameraPlayerEyeOffset :: number
 const DEFAULT_CAMERA_FOV = SystemsConfigs.DefaultCameraFOV :: number
 const OBSERVER_SYNC_INTERVAL = SystemsConfigs.ObserverSyncInterval :: number
 const OBSERVER_PAYLOAD_BYTES = 56 :: number
-const OBSERVER_HEARTBEAT_INTERVAL = 0.5 :: number
+const OBSERVER_HEARTBEAT_INTERVAL = SystemsConfigs.ObserverHeartbeatInterval :: number
+const OBSERVER_MIN_POS_DELTA_SQ = SystemsConfigs.ObserverMinPositionDeltaSq :: number
+const OBSERVER_MIN_LOOK_DELTA_SQ = SystemsConfigs.ObserverMinLookDeltaSq :: number
+const OBSERVER_MIN_FOV_DELTA = SystemsConfigs.ObserverMinFovDelta :: number
 
 -- Variables --
 local ObserverAccumulator = OBSERVER_SYNC_INTERVAL :: number
@@ -132,9 +135,9 @@ function ViewObserverCodec.PackClientObserverState(PayloadBuffer: buffer, Player
 	if
 		HasSentObserver
 		and (NowClock - LastSentClock) < OBSERVER_HEARTBEAT_INTERVAL
-		and PosDistSq < 0.0025
-		and LookDiffSq < 1e-5
-		and math.abs(CamFov - LastSentFov) < 0.1
+		and PosDistSq < OBSERVER_MIN_POS_DELTA_SQ
+		and LookDiffSq < OBSERVER_MIN_LOOK_DELTA_SQ
+		and math.abs(CamFov - LastSentFov) < OBSERVER_MIN_FOV_DELTA
 	then
 		return false
 	end

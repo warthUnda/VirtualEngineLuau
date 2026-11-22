@@ -27,16 +27,6 @@ description: Architecture invariants, 250-line modular decomposition, subagent d
 
 ---
 
-## 2. Project Structure, 250-Line Cap & File Placement
-
-### Hard 250-Line Code Limit & Design Patterns
-- **Never write or grow a `.luau` file beyond 250 code lines.**
-- **Documentation and comments do NOT count toward the 250-line limit:** single-line comments (`-- ...`, including `-- Section --` headers and banners) and multi-line documentation/comment blocks (`--[=[ ... ]=]`, `--[[ ... ]]`) are excluded from the line count. Never omit or strip Moonwave docblocks or clarifying comments to fit under 250 lines.
-- When a module approaches 250 non-comment lines, split responsibilities across smaller, single-purpose `.luau` files using:
-  - **Facade Pattern:** Keep a thin public entry module (`init.luau` or `<System>Controller.luau`) that exposes a clean API and delegates implementation steps to focused internal modules.
-  - **Gateway Pattern:** Isolate external Roblox boundaries (`RemoteEvent` / `UnreliableRemoteEvent` wiring, `Actor:SendMessage` / `BindToMessage` transport, `AssetService` / `Players` I/O) in a dedicated gateway module separate from pure domain/math logic.
-  - **Focused Sub-Modules:** Split distinct stages into dedicated sibling files, use names that are accurate to what it will do, do not just name them "Helper.luau" or "codec.luau". Large TestEZ suites should likewise split by sub-feature (`<System><Topic>.spec.luau`), as test runners auto-discover all `*.spec.luau` files.
-
 ### Flat & Deterministic Code Architecture
 - Author all execution paths to be **flat, linear, and deterministic**:
   - Data flows top-to-bottom through explicit inputs and outputs rather than hidden cross-file side effects.

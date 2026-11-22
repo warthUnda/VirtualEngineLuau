@@ -31,8 +31,8 @@ const MAX_HEIGHT = SystemsConfigs.RenderHeight :: number
 const TEXTURE_SIZE = SystemsConfigs.TextureSize :: number
 const UNTEXTURED_STRIDE = SystemsConfigs.UntexturedBufferLayoutSize :: number
 const TEXTURED_STRIDE = SystemsConfigs.RenderBufferLayoutSize :: number
-const WORKER_BUFFER_MULTIPLIER = SystemsConfigs.WorkerBufferMultiplier :: number
-const MAX_STAGED_TRIS = math.max(1024, (MAX_WIDTH * MAX_HEIGHT * WORKER_BUFFER_MULTIPLIER) // TEXTURED_STRIDE) :: number
+const MAX_STAGED_TRIS = SystemsConfigs.WorkerStagedTriangleCapacity :: number
+const CLIP_SCRATCH_BYTES = SystemsConfigs.ClipScratchBufferBytes :: number
 
 -- Variables --
 local TextureWidth = TEXTURE_SIZE :: number
@@ -44,10 +44,6 @@ local CachedBandBytes = 0 :: number
 const EmptyPayload = buffer.create(0) :: buffer
 local CachedDiffOut = EmptyPayload :: buffer
 local CachedBandSlice = EmptyPayload :: buffer
-const ScreenVertices = buffer.create(VerticeFile.MaxShapeVertices * 12) :: buffer
-const ProjectedVertices = buffer.create(12 * 24) :: buffer
-const ClipBufferA = buffer.create(12 * 24) :: buffer
-const ClipBufferB = buffer.create(12 * 24) :: buffer
 const StageUntexTris = buffer.create(MAX_STAGED_TRIS * UNTEXTURED_STRIDE) :: buffer
 const StageUntexBounds = buffer.create(MAX_STAGED_TRIS * 4) :: buffer
 const StageTexTris = buffer.create(MAX_STAGED_TRIS * TEXTURED_STRIDE) :: buffer
@@ -56,6 +52,50 @@ const StageRowWorkDiff = buffer.create((MAX_HEIGHT + 1) * 4) :: buffer
 
 -- Tables --
 local TextureBuffers = TextureTable.GetAllCachedBuffers() :: { [number]: buffer }
+
+const SliceCtx: RenderEntityStageHelper.EntitySlice = {
+	Count = 0,
+	PosBuf = EmptyPayload,
+	SizeBuf = EmptyPayload,
+	DirBuf = EmptyPayload,
+	VisBuf = EmptyPayload,
+	PropBuf = EmptyPayload,
+}
+
+const ScratchCtx: RenderEntityStageHelper.StageScratch = {
+	ScreenVertices = buffer.create(VerticeFile.MaxShapeVertices * 12),
+	ProjectedShapeVerts = buffer.create(VerticeFile.MaxShapeVertices * 12),
+	ProjectedVertices = buffer.create(CLIP_SCRATCH_BYTES),
+	ClipBufferA = buffer.create(CLIP_SCRATCH_BYTES),
+	ClipBufferB = buffer.create(CLIP_SCRATCH_BYTES),
+}
+
+const StageOutCtx: RenderEntityStageHelper.StageOutput = {
+	UntexTris = StageUntexTris,
+	UntexBounds = StageUntexBounds,
+	UntexCount = 0,
+	MaxUntex = MAX_STAGED_TRIS,
+	TexTris = StageTexTris,
+	TexBounds = StageTexBounds,
+	TexCount = 0,
+	MaxTex = MAX_STAGED_TRIS,
+	RowWorkDiff = StageRowWorkDiff,
+}
+
+const BandInputCtx: TileRasterizerMath.BandRenderInput = {
+	UntexBuf = EmptyPayload,
+	UntexBytes = 0,
+	TexBuf = EmptyPayload,
+	TexBytes = 0,
+	TextureBuffers = TextureBuffers,
+	TextureWidth = TextureWidth,
+	TextureHeight = TextureHeight,
+	ActiveWidth = MAX_WIDTH,
+	ActiveHeight = MAX_HEIGHT,
+	BandPixelBuf = EmptyPayload,
+	BandStartY = 0,
+	BandEndY = 0,
+}
 
 -- Functions --
 task.desynchronize()
@@ -83,36 +123,21 @@ SelfActor:BindToMessageParallel(
 		VisSlice: buffer,
 		PropSlice: buffer,
 		ChunkEntityCount: number,
-		CamPosVec: vector,
-		CamRightVec: vector,
-		CamUpVec: vector,
-		CamLookVec: vector,
-		FocalLength: number,
-		GuardBandX: number,
-		GuardBandY: number,
-		PlaneLeft: vector,
-		PlaneRight: vector,
-		PlaneBottom: vector,
-		PlaneTop: vector,
-		ActiveWidth: number,
-		ActiveHeight: number,
+		Cam: RenderEntityStageHelper.CameraFrame,
 		FrameId: number
 	)
 		const StageStart = os.clock() :: number
-		const DiffBytes = (ActiveHeight + 1) * 4 :: number
+		const DiffBytes = (Cam.Height + 1) * 4 :: number
 		buffer.fill(StageRowWorkDiff, 0, 0, DiffBytes)
 
-		const UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitySlice(
-			ChunkEntityCount,
-			PosSlice, SizeSlice, DirSlice, VisSlice, PropSlice,
-			ScreenVertices, ProjectedVertices, ClipBufferA, ClipBufferB,
-			StageUntexTris, StageUntexBounds, MAX_STAGED_TRIS,
-			StageTexTris, StageTexBounds, MAX_STAGED_TRIS,
-			StageRowWorkDiff,
-			CamPosVec, CamRightVec, CamUpVec, CamLookVec,
-			FocalLength, GuardBandX, GuardBandY, ActiveWidth, ActiveHeight,
-			PlaneLeft, PlaneRight, PlaneBottom, PlaneTop
-		)
+		SliceCtx.Count = ChunkEntityCount
+		SliceCtx.PosBuf = PosSlice
+		SliceCtx.SizeBuf = SizeSlice
+		SliceCtx.DirBuf = DirSlice
+		SliceCtx.VisBuf = VisSlice
+		SliceCtx.PropBuf = PropSlice
+
+		const UntexCount, TexCount = RenderEntityStageHelper.StageEntitySlice(SliceCtx, Cam, ScratchCtx, StageOutCtx)
 
 		local UntexTrisOut = EmptyPayload :: buffer
 		local UntexBoundsOut = EmptyPayload :: buffer
@@ -140,22 +165,14 @@ SelfActor:BindToMessageParallel(
 			CachedDiffOut = buffer.create(DiffBytes)
 			CachedDiffBytes = DiffBytes
 		end
-		const DiffOut = CachedDiffOut
-		buffer.copy(DiffOut, 0, StageRowWorkDiff, 0, DiffBytes)
-		const StageElapsed = (os.clock() - StageStart) :: number
+		buffer.copy(CachedDiffOut, 0, StageRowWorkDiff, 0, DiffBytes)
 
 		ControllerActor:SendMessage(
 			"Return Staged Geometry",
-			ChunkIdx,
-			FrameId,
-			UntexTrisOut,
-			UntexBoundsOut,
-			UntexCount,
-			TexTrisOut,
-			TexBoundsOut,
-			TexCount,
-			DiffOut,
-			StageElapsed
+			ChunkIdx, FrameId,
+			UntexTrisOut, UntexBoundsOut, UntexCount,
+			TexTrisOut, TexBoundsOut, TexCount,
+			CachedDiffOut, os.clock() - StageStart
 		)
 	end
 )
@@ -180,12 +197,7 @@ SelfActor:BindToMessageParallel(
 		if BandStartY > BandEndY then
 			ControllerActor:SendMessage(
 				"Return Render Calculations",
-				EmptyPayload,
-				FrameId,
-				BandStartY,
-				BandEndY,
-				ActiveWidth,
-				os.clock() - WorkerStart
+				EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, os.clock() - WorkerStart
 			)
 			return
 		end
@@ -196,24 +208,24 @@ SelfActor:BindToMessageParallel(
 			CachedBandSlice = buffer.create(BandBytes)
 			CachedBandBytes = BandBytes
 		end
-		const BandPixelSlice = CachedBandSlice
 
-		TileRasterizerMath.RasterizeBandDual(
-			UntexBuf, UntexBytes,
-			TexBuf, TexBytes,
-			TextureBuffers, TextureWidth, TextureHeight,
-			ActiveWidth, ActiveHeight,
-			BandPixelSlice, BandStartY, BandEndY
-		)
+		BandInputCtx.UntexBuf = UntexBuf
+		BandInputCtx.UntexBytes = UntexBytes
+		BandInputCtx.TexBuf = TexBuf
+		BandInputCtx.TexBytes = TexBytes
+		BandInputCtx.TextureBuffers = TextureBuffers
+		BandInputCtx.TextureWidth = TextureWidth
+		BandInputCtx.TextureHeight = TextureHeight
+		BandInputCtx.ActiveWidth = ActiveWidth
+		BandInputCtx.ActiveHeight = ActiveHeight
+		BandInputCtx.BandPixelBuf = CachedBandSlice
+		BandInputCtx.BandStartY = BandStartY
+		BandInputCtx.BandEndY = BandEndY
+		TileRasterizerMath.RasterizeBandDual(BandInputCtx)
 
 		ControllerActor:SendMessage(
 			"Return Render Calculations",
-			BandPixelSlice,
-			FrameId,
-			BandStartY,
-			BandEndY,
-			ActiveWidth,
-			os.clock() - WorkerStart
+			CachedBandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, os.clock() - WorkerStart
 		)
 	end
 )

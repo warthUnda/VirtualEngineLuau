@@ -1,34 +1,129 @@
 # Software Rasterization & Parallel Rendering Pipeline
 
 ## Classification & Domain Terminology
-- **Domain:** Real-Time Software 3D Rasterizer & Graphics Engine
+- **Domain:** Real-Time Software 3D Rasterizer & Graphics Engine (Client-Sided)
 - **Subsystem:** BVH Frustum Culler, 2-Pass Parallel Actor Geometry & 2D `32×32` Tile-Based Rasterizer
 - **Raster Architecture:** Dual-Stream (`32B` untextured / `64B` textured, aligned) 2D `32×32` L1-Tile Rasterizer with Conservative Tile Hi-Z (`TileMinZ`/`TileMaxZ`) and Direct Per-Band `EditableImage:WritePixelsBuffer` Upload
 - **Clipping Model:** 6-Bit Outcode Masked 3D Camera-Space Sutherland-Hodgman Polygon Clipping
 
 ---
 
-## Architectural Mechanisms
+## Consolidated Module Layout (`src/shared/Utilities/Render/`)
 
-### 1. Camera Transformation & View Frustum
-- **Single-Player OOP `CameraService` & `CameraMethods`**: Manages the active camera singleton (`SetCFrame`, `SetCameraView`, `SetCameraHost`, `ChangeFOV`, `ChangeSensitivity`, `GetCFrame`, `GetFOV`, `Destroy`).
-- **Renderer-Side Camera & Guardband Plane Caching (`RenderService` & `RenderControllerHelper`)**: Caches camera basis SIMD `vector`s, projection scalars (`CachedFocalLength`, `CachedGuardBandX`, `CachedGuardBandY`), and precomputed guardband clip plane vectors (`CachedPlaneLeft`, `CachedPlaneRight`, `CachedPlaneBottom`, `CachedPlaneTop`) directly on `RenderObject`.
-- **BVH Frustum Culling & Front-to-Back Culling ECS (`RendererCleaner`, `RenderBVHHelper`, `CleanerHelper`, `CleanerSortHelper`, `ViewCulling`, `ViewCullingBatchHelper`)**:
-  - `RendererCleaner` paces default `CleanerTickInterval == 0` ticks via `RunService.RenderStepped:Wait()` and gates culling passes on camera/player/entity/dirty changes (`CleanerHelper.NeedsSync` with 32-bit `buffer.readu32` dirty-word scans and post-sync `ObjDirtyFlags` reset), reducing stationary frames to zero culling work.
-  - `RenderBVHHelper` builds a dedicated visible-entity flat 32-byte BVH (reusing `BVHSubtreeBuilder`, indexing both anchored and sleeping unanchored visible parts regardless of `CanCollide`) with `O(1)` lazy demotion of awakened unanchored parts (`StaticMembership = 2`) and 6-plane AABB `p-vertex` frustum traversal.
-  - `ViewCullingBatchHelper` runs dominant-occluder prepass and register-cached filtering only over BVH frustum candidates (guarding `1/Z` strictly behind `HasOccluder`), `CleanerSubdivideHelper` expands oversized axis-aligned `Cube`/`Plane` candidates (`> 3×` cached mean axis size) into frustum-culled temporary `RenderECSStorage` sub-parts (leaving `ObjectStorage` untouched), and `CleanerSortHelper.SortAscendingByDepth` orders `RenderECSStorage` strictly **front-to-back (`ForwardZ - Radius` ascending)** to maximize Early-Z and Tile Hi-Z rejection.
+- **Camera (`Camera/`):**
+  - `CameraService.luau` — Single-player OOP camera singleton, frame stepping (`StepFrame`), FOV/sensitivity controls, and player sync hooks.
+  - `CameraStore.luau`, `CameraHelper.luau`, `CameraLibrary/` — Camera instance storage, helper getters/setters, and public initialization wrapper.
+- **Root (`init.luau`):**
+  - `init.luau` (`Renderer`) — Renderer lifecycle (`Renderer.New`), adaptive resolution syncing, camera/guardband plane caching, and 2-pass frame dispatch (`DrawFrame`).
+- **Core (`Core/`):**
+  - `VerticeFile.luau` — Built-in shape meshes (`0=Cube`, `1=Sphere`, `2=Cylinder`, `3=Triangle`, `4=Plane`), prebuilt `ShapeData`, `MaxShapeVertices`, and ID/name translators (`GetShapeName`, `GetShapeId`, `GetShapeData`).
+  - `ViewCulling.luau` — Frustum plane extraction, dominant-occluder prepass (`PrepassDominantOccluderCandidates`, `FilterCandidatesFrontToBack`), single-entity culling (`IsEntityCulled`), and observer codec re-exports from `ViewObserverCodec`.
+  - `RenderMath.luau` — Camera-space OBB/vertex projection (`TransformShapeCameraVertices`), outcode-masked 3D polygon clipper (`ClipAndProjectFace` with `CameraFrame`/`ClipScratch` structs), and triangle batch submission.
+  - `MathModule.luau` — Homogeneous raster math helpers, scanline triangle rasterizer, and 4x4 matrix/CFrame utilities.
+  - `TileRasterizerMath.luau` — Unified 2D `32×32` tile binner, 16-slot L1 pre-shaded texture ring cache (`GetShadedTexture`), hoisted untextured/textured rasterizers (`RasterizeUntexturedTile`, `RasterizeTexturedTile`, `DrawPreShadedSpan`), and conservative Tile Hi-Z (`RasterizeBandDual` via `BandRenderInput`, `SpanDrawInput`, `TileTriInput` structs).
+  - `BufferHelper.luau`, `ViewObserverCodec.luau` — Preallocated clear templates, dirty-row helpers, and compact observer codec.
+- **Controller & Workers (`Controller/`, `Worker/`):**
+  - `RenderWorkerGateway.luau` — Actor pool coordinator, display GUI/`EditableImage` creation, pass synchronization, and direct per-band `EditableImage:WritePixelsBuffer` upload (`DispatchStageChunks`, `DispatchTileBands`).
+  - `RenderEntityStageHelper.luau` — Geometry staging (8-corner cube fast path, OBB all-inside path, and general shape clipping) parameterized via `CameraFrame`, `EntitySlice`, `StageScratch`, and `StageOutput` structs.
+  - `WorkerPartitionHelper.luau` — Scanline work recording, adaptive row-band partitioning (`PartitionWorkerBands`, `UpdateAdaptiveBandWeights`), and front-to-back dual-stream chunk scattering (`ScatterDualChunksToWorkers` via `ScatterRequest`).
+  - `ParallelWorker.client.luau` — Parallel `Actor` worker script executing `"Stage Entities"` and `"Execute Rendering"` with reused per-worker struct contexts and zero per-frame band/chunk heap allocations.
+- **Scene, Texture & Storage (`Scene/`, `Texture/`, `ECSStorage/`):**
+  - `RendererCleaner.client.luau`, `RenderBVHHelper.luau`, `CleanerHelper.luau` — Visible-entity 32-byte flat BVH traversal, oversized AABB frustum-culled subdivision, and front-to-back depth sorting (`SortAscendingByDepth`).
+  - `TextureTable.luau` — Thread-safe texture registry (`RegisterUrl`, `RegisterEntryWithId`) and nearest-neighbor RGBA resampler (`ResampleTextureBuffer`) decoding assets into `64×64` buffers.
+  - `ECSStorage/` — Flat Structure-of-Arrays render entity storage.
 
-### 2. Geometry Fast Paths & Dual-Stream (`32B` / `64B`) Staging
-- **OBB `AllInside` Single Projection (`RenderMath`, `RenderEntityStageHelper`, `RenderQuadEmitHelper`)**: `TransformShapeCameraVertices` returns `AllInside` when the entire OBB sits inside Near/Far and guardband bounds, projecting each unique shape vertex once instead of per-face and bypassing polygon clipping completely.
-- **Cube Fast Path (`RenderCubeStageHelper`)**: Computes all 8 cube corners via a 14-op add/sub vector tree (zero multiplies/loops), backface-culls all 6 faces with direct scalar comparisons, and emits directly into compact `32B` untextured or `64B` textured command buffers.
-- **Outcode-Masked Polygon Clipping (`PolygonClipMath`, `MathModule`)**: Evaluates 6-bit vertex outcodes for instant trivial-reject (`bit32.band ~= 0`) and clips only crossed planes (`bit32.bor`) with inlined buffer reads/writes.
+---
 
-### 3. 2-Pass Parallel Actor Pipeline (`RenderInstanceMethods`, `RenderFrameDispatchHelper`, `RenderWorkerGateway`, `ParallelWorker`)
-- **Pass 1 (Parallel Geometry Staging):** Splits front-to-back `RenderECSStorage` into contiguous chunks across the 3 `Actor` workers (`ActorCount = 3`) using a `30% / 35% / 35%` chunk ratio (`WorkerPartitionHelper.ComputeStageChunkCounts`), reusing cached per-worker ECS slices across frames (`RenderWorkerGateway`).
-- **Pass 2 (Single-Copy Dual Scatter & 2D Tile Rasterization):** `RenderFrameDispatchHelper` merges `RowWorkDiff`, partitions equal-cost bands using `WorkerPartitionHelper.PartitionWorkerBands` with closed-loop per-worker timing feedback (`UpdateAdaptiveBandWeights`) and baseline per-row clear/upload cost, scatters chunks in strict front-to-back order with contiguous untextured run coalescing and slice reuse (`WorkerScatterHelper.ScatterDualChunksToWorkers`), and reuses worker `BandPixelSlice` / `RowWorkDiff` buffers (`ParallelWorker`) to eliminate per-frame multi-megabyte heap allocations.
-- **Direct Per-Band GPU Upload (`RenderWorkerGateway`):** Workers clear and rasterize their band directly into a compact pixel slice and return it to `ControllerActor`, which writes directly into `EditableImage:WritePixelsBuffer(Vector2.new(0, BandStartY), Vector2.new(Width, BandHeight), BandSlice)`—eliminating the `4 MB` CPU `FinalPixel` compositing copy.
+## End-to-End Frame Lifecycle (How to Read the Pipeline)
 
-### 4. L1-Resident `32×32` Tile Binning, Lazy Hi-Z & Pre-Shaded Textured Spans
-- **2D Tile Binning & Lazy Buffer Init (`TileBinnerHelper`, `TileRasterizerMath`):** Bins incoming `32B` untextured and `64B` textured triangles into tail-linked `32×32` tile lists with multi-tile corner edge-reject culling (preserving front-to-back order), coalesces empty-tile/strip clears instead of double-clearing covered bands, lazily initializes `TilePixelBuf` / `TileZBuf` on the first visible triangle per tile (skipping clears on full-cover or single-entry tiles), sets `SkipZTest` on the first visible triangle or whenever `TriTileMinZ > TileMaxZ`, and skips `SkipZWrite` on the last binned triangle per tile.
-- **Conservative Tile Hi-Z & Clamped Linear Edge-X Spans (`TileRasterizerMath`, `TileSpanHelper`, `TileTexturedSpanHelper`):** Short-circuits `FullCover` edge tests via tile AABB checks, skips occluded tiles (`TriTileMaxZ <= TileMinZ`), clamps partial-cover scanlines to `[LocalMinY..LocalMaxY]` / `[LocalMinX..LocalMaxX]`, steps left/right edge X-intercepts and `RowInvZ`/`RowU`/`RowV` linearly with zero per-row integer divisions, and hoists all 4 `SkipZTest`/`SkipZWrite` loops outside row loops.
-- **L1 Pre-Shaded Texture Cache & Hoisted Spans (`TileShadedTexHelper`, `TileTexturedSpanHelper`, `TileSpanHelper`, `RasterizerMath`):** Pre-bakes lit `(TexBuf, Shade8)` variants into a 16-slot per-worker L1 ring cache with `LastHitSlot` O(1) fast-path lookup and hoisted `TexRowBytes = TexW * 4`, while hoisting `SkipZTest`, `SkipZWrite`, ULP-safe `InBounds` clamping (`[1e-3, TexW - 1e-3]`), and a 16-entry `1/Steps` reciprocal LUT outside per-pixel loops.
+```
+ObjectStorage (all world entities)
+   │
+   ▼  [Scene] RendererCleaner + RenderBVHHelper + CleanerHelper
+RenderECSStorage (visible, frustum-culled, front-to-back sorted entities)
+   │
+   ▼  [Pass 1 Dispatch] Renderer:DrawFrame() → RenderWorkerGateway.DispatchStageChunks()
+ParallelWorker ("Stage Entities") → RenderEntityStageHelper.StageEntitySlice()
+   │  Outputs per-chunk: UntexTris (32B), TexTris (64B), Bounds (4B), RowWorkDiff
+   ▼  "Return Staged Geometry" → Renderer (handleStageChunkReturned)
+WorkerPartitionHelper.PartitionWorkerBands() + ScatterDualChunksToWorkers()
+   │
+   ▼  [Pass 2 Dispatch] RenderWorkerGateway.DispatchTileBands()
+ParallelWorker ("Execute Rendering") → TileRasterizerMath.RasterizeBandDual()
+   │  Bins triangles into 32×32 tiles → Hi-Z test → Untex/Tex tile raster → BandPixelBuf
+   ▼  "Return Render Calculations" → RenderWorkerGateway
+EditableImage:WritePixelsBuffer(Vector2(0, BandStartY), Vector2(Width, BandHeight), BandPixelSlice)
+```
+
+### Pass 1 — Geometry Staging (`"Stage Entities"`)
+1. `RenderWorkerGateway.DispatchStageChunks` slices the front-to-back sorted `RenderECSStorage` arrays (`Pos`, `Size`, `Dir`, `Vis`, `Prop`) across `ActorCount` workers (`30% / 35% / 35%` split for 3 workers via `ComputeStageChunkCounts`).
+2. Each worker calls `RenderEntityStageHelper.StageEntitySlice`:
+   - Extracts `FLAG_IS_VISIBLE` (bit 2), `TextureId` (bits 5–12), and `ShapeId` (bits 13–15) from `PropReg`.
+   - Uses an 8-corner OBB fast path for `Cube` (`ShapeId == 0`) or `RenderMath.TransformShapeCameraVertices` + `ClipAndProjectFace` for other shapes / frustum-clipping cases.
+   - Emits projected screen-space triangles into **Untextured (`32B`)** or **Textured (`64B`)** streams, dividing vertex `InvZ` (and `U, V`) by signed triangle `Area` (`SZ = InvZ / Area`) so edge functions directly interpolate depth and UVs.
+   - Accumulates per-row scanline cost deltas into `RowWorkDiff` (`HalfSpan + 28` for untextured, `HalfSpan * 2 + 20` for textured).
+
+### Pass 2 — Band Partitioning & Tile Rasterization (`"Execute Rendering"`)
+1. Once all stage chunks return, `Renderer` merges `RowWorkDiff` buffers and calls `WorkerPartitionHelper.PartitionWorkerBands` to assign contiguous scanline bands `[BandStartY .. BandEndY]` to workers.
+2. `WorkerPartitionHelper.ScatterDualChunksToWorkers` copies each chunk's triangles (preserving chunk front-to-back order) into per-worker slices, coalescing contiguous untextured runs.
+3. Each worker runs `TileRasterizerMath.RasterizeBandDual`:
+   - Bins untextured and textured triangles into a `32×32` tile linked list (`TileHead`, `TileTail`, `BinTriRef`, `BinNext`, with `0x80000000` flagging textured entries).
+   - For each non-empty `32×32` tile, tracks conservative `TileMinZ` / `TileMaxZ` to skip occluded triangles (`TriTileMaxZ <= TileMinZ`) and hoist `SkipZTest` / `SkipZWrite` / `FullCover` flags outside pixel loops.
+   - Copies the finished `32×32` `TilePixelBuf` into `BandPixelBuf`, which the Controller uploads straight to `EditableImage:WritePixelsBuffer`.
+
+---
+
+## Binary Buffer Layouts
+
+### Untextured Triangle Stream (`32` bytes / triangle, `UntexturedBufferLayoutSize`)
+| Offset | Size | Type | Field |
+| :--- | :--- | :--- | :--- |
+| `0..3` | 4B | `i16, i16` | `V0X, V0Y` |
+| `4..7` | 4B | `f32` | `SZ0` (`InvZ0 / Area`) |
+| `8..11` | 4B | `i16, i16` | `V1X, V1Y` |
+| `12..15` | 4B | `f32` | `SZ1` (`InvZ1 / Area`) |
+| `16..19` | 4B | `i16, i16` | `V2X, V2Y` |
+| `20..23` | 4B | `f32` | `SZ2` (`InvZ2 / Area`) |
+| `24..27` | 4B | `u32` | `PackedColor` (`0xAABBGGRR`) |
+| `28..31` | 4B | — | Alignment padding |
+
+### Textured Triangle Stream (`64` bytes / triangle, `RenderBufferLayoutSize`)
+| Offset | Size | Type | Field |
+| :--- | :--- | :--- | :--- |
+| `0..15` | 16B | `i16, i16, f32, f32, f32` | `V0X, V0Y, SZ0, SZ0*U0, SZ0*V0` |
+| `16..31` | 16B | `i16, i16, f32, f32, f32` | `V1X, V1Y, SZ1, SZ1*U1, SZ1*V1` |
+| `32..47` | 16B | `i16, i16, f32, f32, f32` | `V2X, V2Y, SZ2, SZ2*U2, SZ2*V2` |
+| `48..51` | 4B | `u32` | `PackedColor` (`0xAABBGGRR`) |
+| `52..55` | 4B | `u32` | `TextureId` (`1..255`) |
+| `56..63` | 8B | — | Alignment padding |
+
+- **Triangle Bounds (`4B` / triangle):** `u16 MinY`, `u16 MaxY` (used by `ScatterDualChunksToWorkers`).
+- **ECS Properties Register (`4B` / entity):** bit `2` = `FLAG_IS_VISIBLE`, bits `5..12` = `TextureId`, bits `13..15` = `ShapeId`.
+
+---
+
+## Key Architectural Mechanisms & Tradeoffs
+
+### 1. Zero-Parameter-Bloat Struct Contexts
+Hot-path pipelines pass pre-allocated, reusable typed contexts (`CameraFrame`, `EntitySlice`, `StageScratch`, `StageOutput`, `ClipScratch`, `BandRenderInput`, `SpanDrawInput`, `TileTriInput`, `ScatterRequest`) instead of 15–42 loose scalar arguments, preserving zero per-frame table allocations inside `ParallelWorker`.
+
+### 2. BVH Frustum Culling & Front-to-Back Ordering
+`RendererCleaner` gates culling on `CleanerHelper.NeedsSync` (32-bit dirty-word scans), queries `RenderBVHHelper` for visible anchored/sleeping-unanchored candidates, subdivides oversized `Cube`/`Plane` bounds into frustum-culled temporary `RenderECSStorage` sub-parts, and sorts strictly **front-to-back (`ForwardZ - Radius` ascending)** via `CleanerHelper.SortAscendingByDepth`.
+
+### 3. Untextured vs. Textured Cost & Texture Cache
+- **Untextured** triangles write a constant `PackedColor` `u32` (with a 4× unrolled loop on `FullCover` + `SkipZTest` + `SkipZWrite` tiles), take half the buffer stride (`32B` vs `64B`), and coalesce contiguous worker copies in `ScatterDualChunksToWorkers`.
+- **Textured** triangles compute UV slopes, run `DrawPreShadedSpan` in 16px (or 8px) perspective-correct `1/Z` chunks, and sample a `64×64` pre-shaded buffer from `TileRasterizerMath`'s **16-slot ring cache** (`GetShadedTexture`, keyed by `(ActiveTex, ShadeKey, TotalBytes)`).
+- Typically, untextured instances rasterize **~2.4× – 3.2× faster** than textured instances when working within the 16-slot texture cache, and up to **~6× faster** if distinct `(Texture, LitFaceShade)` combinations thrash the 16-slot cache.
+
+### 4. Horizontal Band Partitioning & Sky-Band Considerations
+- `PartitionWorkerBands` assigns empty rows a small `BaseRowCost` (`TotalTriWork // (Height * EmptyRowWorkDivisor)`). When the top of the screen is empty sky, Worker 1 absorbs the sky rows plus a share of geometry below, giving Worker 1 a taller `BandHeight`, larger `ClearStripTemplate` copies, larger cross-Actor `SendMessage` payloads, and a larger `WritePixelsBuffer` upload.
+- `UpdateAdaptiveBandWeights` balances using `WorkerRasterCpuTimes` only (ignoring main-thread `WritePixelsBuffer` upload time), and empty sky rows cannot simply skip `WritePixelsBuffer` without tracking previous-frame dirty Y bounds to avoid ghosting.
+
+### 5. Zero-Overhead Tunable Configuration (`src/shared/Configs/RenderConfig.luau`)
+All tunable capacities and heuristics are centralized in `RenderConfig.luau` (re-exported via `SystemsConfigs`) and cached once at module load into `const SCREAMING_SNAKE_CASE` bindings so hot loops incur zero runtime lookup overhead:
+- **Viewport & Recovery:** `RenderWidth`, `RenderHeight`, `UpscaleHysteresisPixels`, `FrameInFlightTimeout`.
+- **Staging & Clip Buffers:** `ActorCount`, `MaxWorkerSlots`, `WorkerBufferMultiplier`, `MinRenderStagedCapacity`, `MinWorkerStagedTriangles`, `StagedTriangleCapacity`, `WorkerStagedTriangleCapacity`, `MaxClipPolygonVertices`, `ClipScratchBufferBytes`, `MaxShapeVertices`.
+- **Tile & Span Rasterizer:** `RasterTileSize`, `MaxTileBinEntries`, `SpanFarSubdivisionPixels`, `SpanNearSubdivisionPixels`, `SpanPerspectiveSlopeThreshold`.
+- **Band & Stage Heuristics:** `StageWeightedMinEntities`, `StageFirstWorkerShare`, `UntexturedRowSpanWeight`, `UntexturedRowBaseCost`, `TexturedRowSpanWeight`, `TexturedRowBaseCost`, `EmptyRowWorkDivisor`, `AdaptiveBandGain`, `AdaptiveBandErrorClamp`, `AdaptiveBandMinWeight`, `AdaptiveBandMaxWeight`.
+- **Textures & Shape Meshes:** `TextureSize`, `TextureStudsPerTile`, `MaxTextureTileRepeat`, `MaxTextureRegistryId`, `ShadedTextureCacheSlots`, `ShadedTextureSlotBytes`, `TextureSyncBroadcastFrames`, `SphereLatitudeRings`, `SphereLongitudeSegments`, `CylinderSegments`.
+- **Culling, Cleaner & Render BVH:** `CullingReferenceFOV`, `ObserverHeartbeatInterval`, `ObserverMinPositionDeltaSq`, `ObserverMinLookDeltaSq`, `ObserverMinFovDelta`, `CleanerTickInterval`, `CleanerPlayerMoveThreshold`, `CleanerDefaultMeanPartSize`, `CleanerSortStackDepth`, `CleanerInsertionSortThreshold`, `SubdividePlaneTriggerMultiplier`, `SubdividePlaneMaxAxisSplits`, `SubdivideCubeTriggerMultiplier`, `SubdivideCubeMaxAxisSplits`, `SubdivideAxisMinMultiplier`, `RenderBVHNodeMultiplier`, `RenderBVHDynamicDemoteBudget`.

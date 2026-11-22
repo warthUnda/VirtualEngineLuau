@@ -25,7 +25,6 @@ return function()
 	const ECSMain = require(SharedFolder:WaitForChild("ECSMain"))
 	const ViewCulling = require(RenderRoot:WaitForChild("Core"):WaitForChild("ViewCulling"))
 	const CleanerHelper = require(SceneFolder:WaitForChild("CleanerHelper"))
-	const CleanerSortHelper = require(SceneFolder:WaitForChild("CleanerSortHelper"))
 
 	-- Configs --
 	const COMPONENT_STRIDE = SystemsConfigs.ECSComponentStride :: number
@@ -195,7 +194,7 @@ return function()
 				buffer.writeu32(IdsBuffer, idx * 4, idx + 1)
 			end
 
-			CleanerSortHelper.SortAscendingByDepth(DepthsBuffer, IdsBuffer, Count, StackBuffer)
+			CleanerHelper.SortAscendingByDepth(DepthsBuffer, IdsBuffer, Count, StackBuffer)
 
 			for idx = 0, Count - 2 do
 				const DepthA = buffer.readf32(DepthsBuffer, idx * 4) :: number

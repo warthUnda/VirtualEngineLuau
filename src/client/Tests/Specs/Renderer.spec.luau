@@ -3,9 +3,10 @@
 --!optimize 2
 
 --[=[
-	@class RenderService.spec
-	TestEZ specifications verifying OOP RenderService instantiation, self-created ScreenGui
-	and ImageLabel mounting, visibility toggling, and RenderController/RenderLibrary facades.
+	@class Renderer.spec
+	TestEZ specifications verifying OOP Renderer instantiation, self-created ScreenGui
+	and ImageLabel mounting, direct field access, and removal of RenderController
+	and boilerplate getters/setters.
 ]=]
 
 return function()
@@ -28,17 +29,15 @@ return function()
 	-- Libraries --
 	const ECSMain = require(SharedFolder:WaitForChild("ECSMain"))
 	const CameraLibrary = require(RenderRoot:WaitForChild("Camera"):WaitForChild("CameraLibrary"))
-	const RenderService = require(RenderRoot:WaitForChild("Core"):WaitForChild("RenderService"))
-	const RenderLibrary = require(RenderRoot:WaitForChild("RenderLibrary"))
-	const RenderController = require(RenderRoot:WaitForChild("Controller"):WaitForChild("RenderController"))
+	const Renderer = require(RenderRoot)
 
-	describe("1. OOP RenderService, Self-Created ScreenGui/ImageLabel & Facades", function()
-		it("should instantiate an OOP RenderService object that creates its own ScreenGui and ImageLabel", function()
+	describe("1. OOP Renderer & Self-Created ScreenGui/ImageLabel", function()
+		it("should instantiate an OOP Renderer object that creates its own ScreenGui and ImageLabel", function()
 			const IsolatedStorage = ECSMain.CreateStorage(false)
 			const CustomCam = CameraLibrary.New(CFrame.new(0, 5, 15), 70)
 			const MountContainer = Instance.new("Folder")
 
-			const RendererObj = RenderLibrary.New({
+			const RendererObj = Renderer.New({
 				Width = 64,
 				Height = 48,
 				Storage = IsolatedStorage,
@@ -46,15 +45,15 @@ return function()
 				GuiName = "SpecRendererGui",
 			})
 
-			expect(RendererObj.ClassName).to.equal("RenderService")
+			expect(RendererObj.ClassName).to.equal("Renderer")
 			expect(RendererObj.Width).to.equal(64)
 			expect(RendererObj.Height).to.equal(48)
 			expect(RendererObj.Camera).to.equal(CustomCam)
 
 			RendererObj:Init(MountContainer, false)
 
-			const CreatedGui = RendererObj:GetScreenGui()
-			const CreatedLabel = RendererObj:GetImageLabel()
+			const CreatedGui = RendererObj.ScreenGui
+			const CreatedLabel = RendererObj.ImageLabel
 			expect(CreatedGui ~= nil).to.equal(true)
 			expect(CreatedLabel ~= nil).to.equal(true)
 
@@ -69,34 +68,51 @@ return function()
 				expect(CreatedLabel.Size).to.equal(UDim2.fromScale(1, 1))
 				expect(CreatedLabel.BackgroundTransparency).to.equal(1)
 
-				RendererObj:SetEnabled(false)
+				CreatedGui.Enabled = false
 				expect(CreatedGui.Enabled).to.equal(false)
-				RendererObj:SetEnabled(true)
+				CreatedGui.Enabled = true
 				expect(CreatedGui.Enabled).to.equal(true)
 			end
 
 			RendererObj:Destroy()
-			expect(RendererObj:GetScreenGui()).to.equal(nil)
+			expect(RendererObj.ScreenGui).to.equal(nil)
 			expect(#MountContainer:GetChildren()).to.equal(0)
 
 			CustomCam:Destroy()
 			MountContainer:Destroy()
 		end)
 
-		it("should expose unified singleton access through RenderController and RenderLibrary facades", function()
-			const ActiveFromController = RenderController.GetActiveRenderer()
-			const ActiveFromLibrary = RenderLibrary.GetActiveRenderer()
-			expect(ActiveFromController ~= nil).to.equal(true)
-			expect(ActiveFromController).to.equal(ActiveFromLibrary)
-			expect(ActiveFromController.ClassName).to.equal("RenderService")
+		it("should omit RenderController, RenderLibrary, and boilerplate getters/setters", function()
+			const ControllerFolder = RenderRoot:WaitForChild("Controller")
+			expect(RenderRoot:FindFirstChild("RenderLibrary")).to.equal(nil)
+			expect(ControllerFolder:FindFirstChild("RenderController")).to.equal(nil)
+
+			const IsolatedStorage = ECSMain.CreateStorage(false)
+			const RendererObj = Renderer.New({
+				Width = 32,
+				Height = 24,
+				Storage = IsolatedStorage,
+			})
+			expect(RendererObj.ClassName).to.equal("Renderer")
+
+			const RawRenderer = RendererObj :: any
+			expect(RawRenderer.SetCamera).to.equal(nil)
+			expect(RawRenderer.SetStorage).to.equal(nil)
+			expect(RawRenderer.SetEnabled).to.equal(nil)
+			expect(RawRenderer.SetResolution).to.equal(nil)
+			expect(RawRenderer.GetScreenGui).to.equal(nil)
+			expect(RawRenderer.GetImageLabel).to.equal(nil)
+			expect(RawRenderer.GetEditableImage).to.equal(nil)
+
+			RendererObj:Destroy()
 		end)
 
-		it("should cache camera basis SIMD vectors and projection scalars inside RenderService", function()
+		it("should cache camera basis SIMD vectors and projection scalars inside Renderer", function()
 			const IsolatedStorage = ECSMain.CreateStorage(false)
 			const CustomCam = CameraLibrary.New(CFrame.new(12, 34, 56) * CFrame.Angles(0, math.rad(90), 0), 75)
 			const MountContainer = Instance.new("Folder")
 
-			const RendererObj = RenderService.New({
+			const RendererObj = Renderer.New({
 				Width = 64,
 				Height = 48,
 				Storage = IsolatedStorage,

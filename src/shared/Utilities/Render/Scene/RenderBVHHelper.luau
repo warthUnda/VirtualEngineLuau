@@ -27,6 +27,8 @@ const COMPONENT_STRIDE = SystemsConfigs.ECSComponentStride :: number
 const DIRECTION_STRIDE = SystemsConfigs.ECSDirectionStride :: number
 const PROPERTIES_STRIDE = SystemsConfigs.ECSPropertiesStride :: number
 const STACK_CAPACITY = SystemsConfigs.BVHStackCapacity :: number
+const NODE_MULTIPLIER = SystemsConfigs.RenderBVHNodeMultiplier :: number
+const DYNAMIC_DEMOTE_BUDGET = SystemsConfigs.RenderBVHDynamicDemoteBudget :: number
 const NODE_STRIDE = 32 :: number
 const ITEM_BOUNDS_STRIDE = 24 :: number
 const FLAG_IS_VISIBLE = bit32.lshift(1, 2) :: number
@@ -64,7 +66,7 @@ function RenderBVHHelper.CreateState(MaxEntities: number): RenderBVHState
 	const SafeCap = math.max(1, MaxEntities) :: number
 	return {
 		MaxEntities = SafeCap,
-		NodeBuffer = buffer.create(SafeCap * 2 * NODE_STRIDE),
+		NodeBuffer = buffer.create(SafeCap * NODE_MULTIPLIER * NODE_STRIDE),
 		ItemBoundsBuffer = buffer.create(SafeCap * ITEM_BOUNDS_STRIDE),
 		ItemIndicesBuffer = buffer.create(SafeCap * 4),
 		DynamicVisibleIds = buffer.create(SafeCap * 4),
@@ -208,24 +210,25 @@ function RenderBVHHelper.EnsureFresh(State: RenderBVHState, ObjectStorage: ECSMa
 	local StaticMutated = false :: boolean
 
 	for EntityId = 1, EntityCount do
-		if buffer.readu8(DirtyFlags, EntityId - 1) ~= 0 then
-			AnyDirty = true
-			const MemberKind = buffer.readu8(StaticMembership, EntityId) :: number
-			if MemberKind == 1 then
-				const PropReg = buffer.readu32(Properties, (EntityId - 1) * PROPERTIES_STRIDE) :: number
-				const CanDemote = (not bit32.btest(PropReg, FLAG_ANCHORED)) or bit32.btest(PropReg, FLAG_HAS_DYNAMIC_ID)
-				if CanDemote and DynamicCount < 64 then
-					buffer.writeu8(StaticMembership, EntityId, 2)
-					buffer.writeu32(DynamicIds, DynamicCount * 4, EntityId)
-					DynamicCount += 1
-				else
-					StaticMutated = true
-					break
-				end
-			elseif MemberKind == 0 then
+		if buffer.readu8(DirtyFlags, EntityId - 1) == 0 then
+			continue
+		end
+		AnyDirty = true
+		const MemberKind = buffer.readu8(StaticMembership, EntityId) :: number
+		if MemberKind == 1 then
+			const PropReg = buffer.readu32(Properties, (EntityId - 1) * PROPERTIES_STRIDE) :: number
+			const CanDemote = (not bit32.btest(PropReg, FLAG_ANCHORED)) or bit32.btest(PropReg, FLAG_HAS_DYNAMIC_ID)
+			if CanDemote and DynamicCount < DYNAMIC_DEMOTE_BUDGET then
+				buffer.writeu8(StaticMembership, EntityId, 2)
+				buffer.writeu32(DynamicIds, DynamicCount * 4, EntityId)
+				DynamicCount += 1
+			else
 				StaticMutated = true
 				break
 			end
+		elseif MemberKind == 0 then
+			StaticMutated = true
+			break
 		end
 	end
 	State.DynamicVisibleCount = DynamicCount

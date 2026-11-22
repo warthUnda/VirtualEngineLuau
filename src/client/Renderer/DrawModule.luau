@@ -8,6 +8,7 @@ local Lighting = game:GetService("Lighting")
 local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
 local RendererConfigs = require(game.ReplicatedStorage.Shared.Configs.RendererConfigs)
 local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
+local SettingsComponent = require(game.ReplicatedStorage.Shared.Systems.Ecs.SettingsComponent)
 
 local WIDTH = RendererConfigs.Width
 local HEIGHT = RendererConfigs.Height
@@ -24,8 +25,12 @@ local PositionStride = EcsConfigs.PositionStride
 local SizeStride = EcsConfigs.SizeStride
 local VisualStride = EcsConfigs.VisualStride
 
--- per-frame cache of the active entities, reused every frame so we don't allocate
--- (this also means each entity is only read from the buffers once per frame instead of once per pixel)
+-- bit 0 (alive) + bit 1 (should render), both have to be set to draw
+-- only these two bits get checked so the oop id can't make a dead slot draw
+local RenderMask = SettingsComponent.RenderMask
+
+-- active entities, reused every frame so we don't allocate
+-- each entity only gets read from the buffers once per frame instead of once per pixel
 local Centers: { Vector3 } = table.create(MaxEntities)
 local HalfSizes: { Vector3 } = table.create(MaxEntities)
 local ColorsR: { number } = table.create(MaxEntities)
@@ -63,7 +68,7 @@ local function RayIntersectsAABB(
 	return nil
 end
 
--- avoids divide by zero when a direction component is exactly 0
+-- stops divide by zero when a direction component is exactly 0
 local function SafeInverse(Value: number): number
 	if math.abs(Value) < 1e-6 then
 		Value = if Value < 0 then -1e-6 else 1e-6
@@ -71,8 +76,8 @@ local function SafeInverse(Value: number): number
 	return 1 / Value
 end
 
--- direction pointing TOWARD the light. Uses the sun from Lighting (ClockTime / GeographicLatitude),
--- and falls back to a fixed direction at night or when the sun is too low (long, messy shadows)
+-- direction toward the light, uses the sun from Lighting
+-- falls back to a fixed one at night or when the sun is too low (long messy shadows)
 local function GetLightDirection(): Vector3
 	local Direction = Lighting:GetSunDirection()
 	if Direction.Y < MinLightHeight then
@@ -81,10 +86,10 @@ local function GetLightDirection(): Vector3
 	return Direction
 end
 
--- true if anything other than SkipIndex blocks the path from Point toward the light
+-- true if anything except SkipIndex is between Point and the light
 local function IsInShadow(Point: Vector3, LightInvDir: Vector3, SkipIndex: number, Count: number): boolean
 	for Index = 1, Count do
-		-- a box can't shadow itself, so skip the entity we're shading
+		-- a box can't shadow itself
 		if Index ~= SkipIndex and RayIntersectsAABB(Point, LightInvDir, Centers[Index], HalfSizes[Index]) then
 			return true
 		end
@@ -116,11 +121,13 @@ function DrawModule.DrawScene(
 	local SizeBuffer = EcsStorage.Size
 	local VisualBuffer = EcsStorage.Visual
 
-	-- gather the active entities once per frame
+	-- collect the active entities once per frame
 	local Count = 0
 	for Id = 1, MaxEntities do
 		local Settings = buffer.readu32(SettingsBuffer, (Id - 1) * SettingsStride)
-		if Settings == 0 then
+
+		-- skip if it's not alive AND should render
+		if bit32.band(Settings, RenderMask) ~= RenderMask then
 			continue
 		end
 
@@ -131,7 +138,7 @@ function DrawModule.DrawScene(
 			buffer.readf32(SizeBuffer, SizeOffset + 8)
 		) * 0.5
 
-		-- removed parts get shrunk to zero size, they shouldn't be drawn or cast shadows
+		-- zero sized stuff shouldn't draw or cast shadows
 		if HalfSize.X <= 0 or HalfSize.Y <= 0 or HalfSize.Z <= 0 then
 			continue
 		end
@@ -164,7 +171,7 @@ function DrawModule.DrawScene(
 
 			local ClosestT = math.huge
 			local ClosestIndex = 0
-			local R, G, B = 135, 206, 235 -- sky background
+			local R, G, B = 135, 206, 235 -- sky
 
 			for Index = 1, Count do
 				local HitT = RayIntersectsAABB(Origin, InvDir, Centers[Index], HalfSizes[Index])
@@ -180,7 +187,7 @@ function DrawModule.DrawScene(
 				B = ColorsB[ClosestIndex]
 
 				if ShadowsEnabled then
-					-- shadow ray: from the hit point toward the light. If another entity is in the way, darken the pixel
+					-- shadow ray from the hit point toward the light, darken if something blocks it
 					local HitPoint = Origin + RayDir * ClosestT + LightDir * ShadowBias
 					if IsInShadow(HitPoint, LightInvDir, ClosestIndex, Count) then
 						R = math.floor(R * ShadowBrightness)

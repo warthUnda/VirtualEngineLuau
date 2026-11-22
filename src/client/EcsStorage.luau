@@ -29,44 +29,44 @@ local EcsStorageTable: EcsTypes.EcsStorageTable = {
 
 local EcsModule = {} -- runs everytime the module is required
 
--- fires (Id, Generation) right BEFORE an entity gets wiped, so listeners can still read its data
+-- fires (Id, Generation) right before an entity gets wiped so listeners can still read it
 -- the oop linker uses this to give its oop slot back
 EcsModule.EntityFreed = GoodSignal.new()
 
 local ComponentLibrary = require(game.ReplicatedStorage.Shared.Systems.Ecs.ComponentLibrary)
 
--- a handle is an id + the generation it had when we handed it out
--- if the generation doesn't match anymore, the id got reused and the handle is stale
+-- id + the generation it had when we gave it out
+-- if the generation doesn't match anymore the id got reused and the handle is stale
 export type EntityHandle = {
 	Id: number,
 	Generation: number,
 }
 
-local CurrentEntityCount = 0 -- highest id we ever handed out
+local CurrentEntityCount = 0 -- highest id we ever gave out
 
--- ids that were freed and can be given out again, we just pop the last one
+-- freed ids we can hand out again
 local FreeIds: { number } = {}
 
--- goes up by 1 every time an id gets freed (and on every repopulate)
+-- goes up every time an id gets freed (and on every repopulate)
 -- starts at 1 so a handle never has generation 0
 local Generations: { number } = table.create(MaxEntities, 1)
 
--- who owns what right now, only alive ids are in here
+-- only alive ids are in these
 local IdToPart: { [number]: BasePart } = {}
 local PartToId: { [BasePart]: number } = {}
 local PartConnections: { [BasePart]: RBXScriptConnection } = {}
 
--- parts that can move, so we can refresh their position every frame
+-- parts that can move, refreshed every frame
 local MovingParts: { { Part: BasePart, Id: number } } = {}
 
--- gives the id back. safe to call twice for the same part, the second time does nothing
+-- gives the id back, calling it twice for the same part does nothing
 local function FreeEntity(Part: BasePart)
 	local Id = PartToId[Part]
 	if not Id then
 		return
 	end
 
-	-- tell everyone first, the entity is still fully alive at this point
+	-- tell listeners first, the entity is still intact here
 	EcsModule.EntityFreed:Fire(Id, Generations[Id])
 
 	local Connection = PartConnections[Part]
@@ -78,11 +78,11 @@ local function FreeEntity(Part: BasePart)
 	PartToId[Part] = nil
 	IdToPart[Id] = nil
 
-	-- wipe the slot so the renderer skips it (it ignores settings == 0 and zero sized stuff)
-	ComponentLibrary.AddSettingsComponent(Id, EcsStorageTable, 0)
+	-- wipe the settings (alive bit goes to 0 so everything skips it) and zero the size so it can't cast shadows
+	ComponentLibrary.ClearSettings(Id, EcsStorageTable)
 	ComponentLibrary.AddSizeComponent(Vector3.zero, Id, EcsStorageTable)
 
-	-- this is the important bit, anything still holding the old generation is dead now
+	-- old handles are dead from here
 	Generations[Id] += 1
 	table.insert(FreeIds, Id)
 end
@@ -96,7 +96,7 @@ local function RegisterPart(descendant: Instance): boolean
 		return false
 	end
 
-	-- already has an id (DescendantAdded also fires when a part just gets moved around in workspace)
+	-- DescendantAdded also fires when a part just moves around in workspace
 	if PartToId[descendant] then
 		return false
 	end
@@ -105,7 +105,7 @@ local function RegisterPart(descendant: Instance): boolean
 		return false
 	end
 
-	-- reuse a freed id first, only make a new one if there's nothing to reuse
+	-- reuse a freed id first
 	local Id: number
 	if #FreeIds > 0 then
 		Id = table.remove(FreeIds) :: number
@@ -121,8 +121,7 @@ local function RegisterPart(descendant: Instance): boolean
 	PartToId[descendant] = Id
 	IdToPart[Id] = descendant
 
-	-- when the part leaves workspace (destroyed, reparented, whatever) we free its id
-	-- this also covers anchored parts, they're not in MovingParts so nothing else would notice
+	-- free the id when the part leaves workspace, this also covers anchored parts
 	PartConnections[descendant] = descendant.AncestryChanged:Connect(function()
 		if not descendant:IsDescendantOf(workspace) then
 			FreeEntity(descendant)
@@ -135,6 +134,7 @@ local function RegisterPart(descendant: Instance): boolean
 	local G = math.round(Color.G * 255)
 	local B = math.round(Color.B * 255)
 
+	-- default settings = alive + should render, shape id 0, no oop object
 	ComponentLibrary.AddSettingsComponent(Id, EcsStorageTable)
 	ComponentLibrary.AddPositionComponent(descendant.Position, Id, EcsStorageTable)
 	ComponentLibrary.AddOrientationComponent(descendant.Orientation, Id, EcsStorageTable)
@@ -156,12 +156,11 @@ local function RegisterPart(descendant: Instance): boolean
 end
 
 function EcsModule.PopulateStorageFromWorkspace(): number
-	-- everything alive is about to be thrown away, so tell listeners (oop slots need to be given back)
+	-- everything alive gets thrown away, tell listeners so oop slots are given back
 	for Id in IdToPart do
 		EcsModule.EntityFreed:Fire(Id, Generations[Id])
 	end
 
-	-- throw away everything from the last time
 	for _, Connection in PartConnections do
 		Connection:Disconnect()
 	end
@@ -172,11 +171,12 @@ function EcsModule.PopulateStorageFromWorkspace(): number
 	table.clear(MovingParts)
 	CurrentEntityCount = 0
 
-	-- every old handle should die here, even if its id ends up on the same part again
+	-- kill every old handle, even if its id lands on the same part again
 	for Id = 1, MaxEntities do
 		Generations[Id] += 1
 	end
 
+	-- all slots to 0 = nothing alive
 	buffer.fill(SettingsBuffer, 0, 0)
 
 	for _, descendant in workspace:GetDescendants() do
@@ -192,10 +192,10 @@ function EcsModule.UpdateMovingParts()
 		local part = entry.Part
 
 		if PartToId[part] ~= entry.Id then
-			-- already freed, and the id might even belong to some other part by now, so stop tracking it
+			-- already freed, the id might belong to another part now so stop tracking
 			table.remove(MovingParts, index)
 		elseif part.Parent == nil then
-			-- part was removed (like an old character), free its id and stop tracking it
+			-- part got removed (old character etc), free it and stop tracking
 			FreeEntity(part)
 			table.remove(MovingParts, index)
 		else
@@ -229,7 +229,7 @@ function EcsModule.GetHandleFromPart(Part: BasePart): EntityHandle?
 	return EcsModule.GetHandle(Id)
 end
 
--- check this before you trust a stored handle
+-- check this before trusting a stored handle
 function EcsModule.IsAlive(Handle: EntityHandle): boolean
 	return IdToPart[Handle.Id] ~= nil and Generations[Handle.Id] == Handle.Generation
 end

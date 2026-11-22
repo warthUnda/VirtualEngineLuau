@@ -2,8 +2,6 @@ local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
 local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
 local SettingsComponent = require(script.Parent.SettingsComponent)
 
-local MaxEntities = EcsConfigs.MaxEntities
-local SettingsStride = EcsConfigs.SettingsStride
 local VisualStride = EcsConfigs.VisualStride
 local PositionStride = EcsConfigs.PositionStride
 local OrientationStride = EcsConfigs.OrientationStride
@@ -12,8 +10,30 @@ local SizeStride = EcsConfigs.SizeStride
 
 local ComponentLibrary = {}
 
+-- default bitfield has alive + should render on
 function ComponentLibrary.AddSettingsComponent(Id: number, EcsStorage: EcsTypes.EcsStorageTable, Bitfield: number?)
 	SettingsComponent.WriteSettings(Id, EcsStorage.Settings :: buffer, Bitfield)
+end
+
+-- frees the slot (alive, flags, shape id and oop id all go to 0)
+function ComponentLibrary.ClearSettings(Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	SettingsComponent.ClearSettings(Id, EcsStorage.Settings :: buffer)
+end
+
+function ComponentLibrary.IsAlive(Id: number, EcsStorage: EcsTypes.EcsStorageTable): boolean
+	return SettingsComponent.IsAlive(Id, EcsStorage.Settings :: buffer)
+end
+
+function ComponentLibrary.ShouldRender(Id: number, EcsStorage: EcsTypes.EcsStorageTable): boolean
+	return SettingsComponent.ShouldRender(Id, EcsStorage.Settings :: buffer)
+end
+
+function ComponentLibrary.SetShouldRender(Value: boolean, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	SettingsComponent.SetShouldRender(Id, EcsStorage.Settings :: buffer, Value)
+end
+
+function ComponentLibrary.HasOopObject(Id: number, EcsStorage: EcsTypes.EcsStorageTable): boolean
+	return SettingsComponent.HasOopObject(Id, EcsStorage.Settings :: buffer)
 end
 
 function ComponentLibrary.SetOopId(OopId: number, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
@@ -22,6 +42,15 @@ end
 
 function ComponentLibrary.GetOopId(Id: number, EcsStorage: EcsTypes.EcsStorageTable): number
 	return SettingsComponent.ReadOopId(Id, EcsStorage.Settings :: buffer)
+end
+
+-- shape id is 0 to 15, the renderer reads it
+function ComponentLibrary.SetShapeId(ShapeId: number, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	SettingsComponent.WriteShapeId(Id, EcsStorage.Settings :: buffer, ShapeId)
+end
+
+function ComponentLibrary.GetShapeId(Id: number, EcsStorage: EcsTypes.EcsStorageTable): number
+	return SettingsComponent.ReadShapeId(Id, EcsStorage.Settings :: buffer)
 end
 
 function ComponentLibrary.AddPositionComponent(

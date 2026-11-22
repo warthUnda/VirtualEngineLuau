@@ -1,5 +1,5 @@
--- combat module
--- sends attacks to the server and keeps track of the health the server tells us about
+-- combat
+-- sends attacks to the server and keeps the health the server tells us about
 
 local UserInputService = game:GetService("UserInputService")
 
@@ -9,14 +9,14 @@ local GoodSignal = require(game.ReplicatedStorage.Packages.GoodSignal)
 
 local Combat = {}
 
--- fires (UserId, Health) whenever the server says someones health changed
+-- fires (UserId, Health) when the server says someones health changed
 Combat.HealthChanged = GoodSignal.new()
 
 local HealthByUserId: { [number]: number } = {}
 local LastSent = 0
 local Initialized = false
 
--- we only hear about a player when their health changes, so unknown = nobody hurt them yet
+-- unknown = server hasn't told us yet, so full health
 function Combat.GetHealth(UserId: number): number
 	return HealthByUserId[UserId] or DamageConfigs.MaxHealth
 end
@@ -27,7 +27,7 @@ function Combat.Attack()
 		return
 	end
 
-	-- this cooldown is just to not spam the network, the server has its own and doesnt trust this one
+	-- this cooldown only saves bandwidth, the server has its own and doesn't trust this one
 	local Now = os.clock()
 	if Now - LastSent < DamageConfigs.AttackCooldown then
 		return
@@ -57,6 +57,10 @@ function Combat.Initialize()
 			Combat.Attack()
 		end
 	end)
+
+	-- ask for everyones health, has to be after the listener above
+	-- or the answer could come in before we're listening
+	Packets.RequestHealth.send()
 end
 
 return Combat

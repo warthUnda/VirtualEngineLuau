@@ -3,17 +3,23 @@ local ByteNet = require(game.ReplicatedStorage.Packages.ByteNet)
 return ByteNet.defineNamespace("Combat", function()
 	return {
 		-- client -> server
-		-- only a direction, no damage and no target. the server decides everything else
+		-- just a direction, the server works out the target and damage
 		Attack = ByteNet.definePacket({
 			value = ByteNet.struct({
 				Direction = ByteNet.vec3,
 			}),
 		}),
 
+		-- client -> server
+		-- sent once when the client starts, server answers with everyones health
+		RequestHealth = ByteNet.definePacket({
+			value = ByteNet.nothing,
+		}),
+
 		-- server -> client
 		HealthChanged = ByteNet.definePacket({
 			value = ByteNet.struct({
-				-- float64 because user ids are getting too big for a uint32
+				-- float64 since user ids don't fit in a uint32 anymore
 				UserId = ByteNet.float64,
 				Health = ByteNet.uint16,
 			}),

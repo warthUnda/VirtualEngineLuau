@@ -17,7 +17,8 @@ local BVH = require(SystemsFolder:WaitForChild("Bvh"))
 local ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 local SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("SettingsComponent"))
 local VerticeFile = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("VerticeFile"))
-local HealthBar = require(ClientFolder.HealthBar)
+local HealthBar = require(script.Parent.HealthBar)
+local Sun = require(script.Parent.Sun) -- NEW
 
 local function BuildBvhFromStorage(): BVH.Node?
 	local Storage = EcsStorage.GetStorage()
@@ -94,6 +95,7 @@ local RendererInstance = Renderer.New({
 	Storage = EcsStorage.GetStorage(),
 })
 RendererInstance:Init()
+Sun.Initialize() -- NEW
 
 local PlayerInstance = Player.new()
 PlayerInstance:Initialize()
@@ -106,6 +108,8 @@ RunService.RenderStepped:Connect(function(dt: number)
 	EcsStorage.UpdateMovingParts()
 	PlayerInstance:Step(dt)
 	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
+	Sun.Step(dt, RendererInstance, EcsStorage.GetStorage(), EcsStorage.GetEntityCount()) -- NEW, after DrawFrame
+end)
 
 	if BvhDirty then
 		BvhRoot = BuildBvhFromStorage()

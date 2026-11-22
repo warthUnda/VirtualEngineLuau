@@ -6,6 +6,8 @@
 -- got drawn you just see this frame instead of a flat color.
 -- it follows the camera: pitch slides the horizon up/down, roll tilts it, and the colors are
 -- sampled by real elevation angle so looking up actually gets you toward the zenith blue.
+-- the colours themselves come from Night.SkyColorAt, which blends day <-> night (and a dusk glow)
+-- from Lighting.ClockTime, so the gradient is rebuilt whenever the time of day moves too.
 
 -- Services --
 const Players = game:GetService("Players")
@@ -16,6 +18,7 @@ const RunService = game:GetService("RunService")
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
+const Night = require(ConfigsFolder:WaitForChild("Night"))
 
 -- Configs --
 const RENDER_GUI_NAME = RenderConfig.RendererScreenGuiName :: string
@@ -27,41 +30,13 @@ const SAMPLE_COUNT = 16
 const FRAME_SCALE = 3
 const HALF_EXTENT = FRAME_SCALE / 2
 
--- elevation in degrees (0 = horizon, 90 = straight up) -> color
--- below the horizon just fades to a grey haze, real geometry covers most of it anyway
-const SkyStops: { { Elevation: number, Color: Color3 } } = {
-	{ Elevation = -90, Color = Color3.fromRGB(96, 100, 110) },
-	{ Elevation = -3, Color = Color3.fromRGB(150, 165, 185) },
-	{ Elevation = 0, Color = Color3.fromRGB(190, 215, 240) },
-	{ Elevation = 10, Color = Color3.fromRGB(150, 195, 240) },
-	{ Elevation = 35, Color = Color3.fromRGB(95, 150, 230) },
-	{ Elevation = 90, Color = Color3.fromRGB(40, 95, 205) },
-}
-
 -- Variables --
 local LastLookY = 2 :: number -- impossible value so the first frame always builds
 local LastFocalFrac = 0 :: number
 local LastRotation = 0 :: number
+local LastNight = -1 :: number -- impossible value too
 
 -- Local Functions --
-
-local function colorAtElevation(Degrees: number): Color3
-	const First = SkyStops[1]
-	if Degrees <= First.Elevation then
-		return First.Color
-	end
-
-	for i = 2, #SkyStops do
-		const Upper = SkyStops[i]
-		if Degrees <= Upper.Elevation then
-			const Lower = SkyStops[i - 1]
-			const Alpha = (Degrees - Lower.Elevation) / (Upper.Elevation - Lower.Elevation)
-			return Lower.Color:Lerp(Upper.Color, Alpha)
-		end
-	end
-
-	return SkyStops[#SkyStops].Color
-end
 
 -- walks down the frame's vertical axis and works out what elevation each point is looking at.
 -- a ray going Dist screen-heights up from the middle of the screen is look * focal + up * dist,
@@ -76,7 +51,7 @@ local function buildSequence(LookY: number, FocalFrac: number): ColorSequence
 		const Dist = HALF_EXTENT * (1 - 2 * Time)
 		const SinElev = (LookY * FocalFrac + Dist * Flat) / math.sqrt(FocalFrac * FocalFrac + Dist * Dist)
 		const Degrees = math.deg(math.asin(math.clamp(SinElev, -1, 1)))
-		Keys[i + 1] = ColorSequenceKeypoint.new(Time, colorAtElevation(Degrees))
+		Keys[i + 1] = ColorSequenceKeypoint.new(Time, Night.SkyColorAt(Degrees))
 	end
 
 	return ColorSequence.new(Keys)
@@ -97,7 +72,7 @@ SkyFrame.Position = UDim2.fromScale(0.5, 0.5)
 SkyFrame.Size = UDim2.fromScale(FRAME_SCALE, FRAME_SCALE)
 SkyFrame.BackgroundColor3 = Color3.new(1, 1, 1)
 SkyFrame.BorderSizePixel = 0
-SkyFrame.ZIndex = 0 -- the ViewportLabel is ZIndex 1, so this stays behind it
+SkyFrame.ZIndex = -1 -- was 0; the sun disc sits at 0 between the sky and the ViewportLabel (1)
 
 const SkyGradient = Instance.new("UIGradient")
 SkyGradient.Rotation = 90 -- top to bottom
@@ -137,13 +112,22 @@ Connection = RunService.RenderStepped:Connect(function()
 		Rotation = math.deg(math.atan2(RightY, UpY))
 	end
 
-	if LookY == LastLookY and FocalFrac == LastFocalFrac and Rotation == LastRotation then
+	-- the time of day moves the colours, so that counts as a change too
+	const NightNow = Night.GetFactor()
+
+	if
+		LookY == LastLookY
+		and FocalFrac == LastFocalFrac
+		and Rotation == LastRotation
+		and NightNow == LastNight
+	then
 		return
 	end
 
 	LastLookY = LookY
 	LastFocalFrac = FocalFrac
 	LastRotation = Rotation
+	LastNight = NightNow
 
 	SkyFrame.Rotation = Rotation
 	SkyGradient.Color = buildSequence(LookY, FocalFrac)

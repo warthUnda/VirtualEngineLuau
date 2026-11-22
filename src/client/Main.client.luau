@@ -21,6 +21,7 @@ local ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild(
 local SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"))
 local VerticeFile = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("VerticeFile"))
 local HealthBar = require(ClientGameplayFolder:WaitForChild("UI"):WaitForChild("HealthBar"))
+local Sun = require(script.Parent.Sun) -- NEW
 
 local function BuildBvhFromStorage(): BVH.Node?
 	local Storage = EcsStorage.GetStorage()
@@ -98,6 +99,7 @@ local RendererInstance = Renderer.New({
 	Storage = EcsStorage.GetStorage(),
 })
 RendererInstance:Init()
+Sun.Initialize() -- NEW
 
 local PlayerInstance = Player.new()
 PlayerInstance:Initialize()
@@ -108,6 +110,9 @@ HealthBar.Initialize()
 
 RunService.RenderStepped:Connect(function(dt: number)
 	EcsStorage.UpdateMovingParts()
+	PlayerInstance:Step(dt)
+	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
+	Sun.Step(dt, RendererInstance, EcsStorage.GetStorage(), EcsStorage.GetEntityCount()) -- NEW, after DrawFrame
 
 	if BvhDirty then
 		BvhRoot = BuildBvhFromStorage()
@@ -126,10 +131,3 @@ RunService.RenderStepped:Connect(function(dt: number)
 		end
 	end
 end)
-
-task.wait(5)
-for i, descendant in workspace:GetDescendants() do
-	if descendant:IsA("Part") and not descendant:IsA("Terrain") then
-		descendant:Destroy()
-	end
-end

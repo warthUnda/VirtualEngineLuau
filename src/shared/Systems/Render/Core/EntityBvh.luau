@@ -219,4 +219,99 @@ function EntityBvh.Pack(Obj: EntityBvh, Storage: EcsTypes.EcsStorageTable, Count
 	return Out
 end
 
+-- Raycast
+-- the visitor can't take extra arguments, so the ray and the buffers it reads live here.
+-- everything is overwritten per call, nothing is allocated.
+const RayInput: Bvh.Ray = { Origin = vector.zero, Direction = vector.zero }
+const RayCtx = {
+	Position = buffer.create(0),
+	Size = buffer.create(0),
+	Direction = buffer.create(0),
+	OriginX = 0, OriginY = 0, OriginZ = 0,
+	DirX = 0, DirY = 0, DirZ = 0,
+	MinDist = 0,
+	MaxDist = 0,
+}
+
+-- clips [TMin, TMax] against one slab of the box. a miss comes back as TMin > TMax.
+local function slabAxis(O: number, D: number, H: number, TMin: number, TMax: number): (number, number)
+	if math.abs(D) < 1e-9 then
+		if math.abs(O) > H then
+			return math.huge, -math.huge
+		end
+		return TMin, TMax
+	end
+	const Inv = 1 / D
+	local T1, T2 = (-H - O) * Inv, (H - O) * Inv
+	if T1 > T2 then
+		T1, T2 = T2, T1
+	end
+	return math.max(TMin, T1), math.min(TMax, T2)
+end
+
+-- the real test for one entity: ray against its oriented box. returns the entry distance or nil.
+-- boxes the ray starts inside (or that are behind it) are ignored, same as the near clip would do.
+local function visitEntity(Idx: number, _EnterDist: number): number?
+	const PosOff = Idx * POSITION_STRIDE
+	const SizeOff = Idx * SIZE_STRIDE
+	const DirOff = Idx * DIRECTION_STRIDE
+	const DirBuf = RayCtx.Direction
+
+	const RX, RY, RZ = buffer.readf32(DirBuf, DirOff), buffer.readf32(DirBuf, DirOff + 4), buffer.readf32(DirBuf, DirOff + 8)
+	const UX, UY, UZ = buffer.readf32(DirBuf, DirOff + 12), buffer.readf32(DirBuf, DirOff + 16), buffer.readf32(DirBuf, DirOff + 20)
+	const LX, LY, LZ = buffer.readf32(DirBuf, DirOff + 24), buffer.readf32(DirBuf, DirOff + 28), buffer.readf32(DirBuf, DirOff + 32)
+
+	const PosBuf = RayCtx.Position
+	const RelX = RayCtx.OriginX - buffer.readf32(PosBuf, PosOff)
+	const RelY = RayCtx.OriginY - buffer.readf32(PosBuf, PosOff + 4)
+	const RelZ = RayCtx.OriginZ - buffer.readf32(PosBuf, PosOff + 8)
+
+	-- ray into the box's local space
+	const OX = RelX * RX + RelY * RY + RelZ * RZ
+	const OY = RelX * UX + RelY * UY + RelZ * UZ
+	const OZ = RelX * LX + RelY * LY + RelZ * LZ
+	const DX = RayCtx.DirX * RX + RayCtx.DirY * RY + RayCtx.DirZ * RZ
+	const DY = RayCtx.DirX * UX + RayCtx.DirY * UY + RayCtx.DirZ * UZ
+	const DZ = RayCtx.DirX * LX + RayCtx.DirY * LY + RayCtx.DirZ * LZ
+
+	const SizeBuf = RayCtx.Size
+	const HX = buffer.readf32(SizeBuf, SizeOff) * 0.5
+	const HY = buffer.readf32(SizeBuf, SizeOff + 4) * 0.5
+	const HZ = buffer.readf32(SizeBuf, SizeOff + 8) * 0.5
+
+	local TMin, TMax = -math.huge, math.huge
+	TMin, TMax = slabAxis(OX, DX, HX, TMin, TMax)
+	TMin, TMax = slabAxis(OY, DY, HY, TMin, TMax)
+	TMin, TMax = slabAxis(OZ, DZ, HZ, TMin, TMax)
+
+	if TMin > TMax or TMin < RayCtx.MinDist or TMin > RayCtx.MaxDist then
+		return nil
+	end
+	return TMin
+end
+
+--[=[
+	Closest entity box the ray hits, tested against the real oriented box (not just the BVH's AABB).
+	Call it after Update so the tree matches this frame's positions.
+	@param Storage -- the ORIGINAL ECS storage (tree ids are indices into it, not into Packed)
+	@param Direction vector -- should be normalized, distances are in units of it
+	@return number? -- hit distance, nil if nothing was hit
+]=]
+function EntityBvh.Raycast(
+	Obj: EntityBvh,
+	Storage: EcsTypes.EcsStorageTable,
+	Origin: vector,
+	Direction: vector,
+	MaxDist: number,
+	MinDist: number?
+): number?
+	RayCtx.Position, RayCtx.Size, RayCtx.Direction = Storage.Position, Storage.Size, Storage.Direction
+	RayCtx.OriginX, RayCtx.OriginY, RayCtx.OriginZ = Origin.x, Origin.y, Origin.z
+	RayCtx.DirX, RayCtx.DirY, RayCtx.DirZ = Direction.x, Direction.y, Direction.z
+	RayCtx.MinDist = MinDist or 0
+	RayCtx.MaxDist = MaxDist
+	RayInput.Origin, RayInput.Direction = Origin, Direction
+	return Bvh.Raycast(Obj.Tree, RayInput, MaxDist, visitEntity)
+end
+
 return EntityBvh

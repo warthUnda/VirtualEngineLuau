@@ -24,12 +24,12 @@ const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTyp
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
 const VerticeFile = require(RenderRoot:WaitForChild("Core"):WaitForChild("VerticeFile"))
 const RenderMath = require(RenderRoot:WaitForChild("Core"):WaitForChild("RenderMath"))
+const Night = require(ConfigsFolder:WaitForChild("Night"))
 
 -- Configs --
-const SUN_DIRECTION = RenderConfig.SunDirection :: Vector3
-const SUN_VEC = vector.create(SUN_DIRECTION.X, SUN_DIRECTION.Y, SUN_DIRECTION.Z)
 const AMBIENT_LIGHT = RenderConfig.AmbientLight :: number
 const DIFFUSE_LIGHT = 1 - AMBIENT_LIGHT :: number
+const INV_DIFFUSE_LIGHT = 1 / math.max(DIFFUSE_LIGHT, 1e-4) :: number
 const NEAR_CLIP = RenderConfig.RenderNearClip :: number
 const FAR_CLIP = RenderConfig.RenderFarClip :: number
 const ECS_COMPONENT_STRIDE = EcsConfigs.PositionStride :: number
@@ -51,6 +51,14 @@ const TEX_SPAN_WEIGHT = (RenderConfig.TexturedRowSpanWeight or 2) :: number
 const TEX_BASE_COST = (RenderConfig.TexturedRowBaseCost or 20) :: number
 
 export type CameraFrame = RenderMath.CameraFrame
+
+-- the camera frame plus this frame's lighting. Night.WriteLight fills the extra fields on the controller,
+-- and since the whole frame table is what gets sent to the worker Actors, they light the same way.
+type LitCameraFrame = CameraFrame & {
+	SunVec: vector,
+	AmbR: number, AmbG: number, AmbB: number,
+	DirR: number, DirG: number, DirB: number,
+}
 
 export type EntitySlice = {
 	Count: number,
@@ -80,6 +88,12 @@ export type StageOutput = {
 -- Buffers
 const DefaultProjectedShapeVerts = buffer.create(VerticeFile.MaxShapeVertices * 12) :: buffer
 
+-- Variables --
+-- light for the frame being staged, set from the camera frame at the top of StageEntitySlice.
+-- every VM (controller and each worker Actor) has its own copy of these. the starting values are the old day light.
+local AmbR, AmbG, AmbB = AMBIENT_LIGHT, AMBIENT_LIGHT, AMBIENT_LIGHT
+local DirR, DirG, DirB = DIFFUSE_LIGHT, DIFFUSE_LIGHT, DIFFUSE_LIGHT
+
 -- Tables --
 const DefaultEntitySlice: EntitySlice = {
 	Count = 0,
@@ -94,11 +108,14 @@ local RenderEntityStageHelper = {}
 
 -- Local Functions --
 
+-- Illumination is still the old scalar (AMBIENT + DIFFUSE * N.L) so none of the call sites changed,
+-- N.L is recovered from it and the two light terms get their own colour per channel
 local function packLitColor(R: number, G: number, B: number, Illumination: number): number
+	const Ndl = math.max(0, (Illumination - AMBIENT_LIGHT) * INV_DIFFUSE_LIGHT) :: number
 	return bit32.bor(
-		math.floor(R * Illumination),
-		bit32.lshift(math.floor(G * Illumination), 8),
-		bit32.lshift(math.floor(B * Illumination), 16),
+		math.floor(R * (AmbR + DirR * Ndl)),
+		bit32.lshift(math.floor(G * (AmbG + DirG * Ndl)), 8),
+		bit32.lshift(math.floor(B * (AmbB + DirB * Ndl)), 16),
 		0xFF000000
 	)
 end
@@ -281,7 +298,8 @@ local function stageCubeEntity(
 	const V5, V6, V7, V8 = CMM - CamL, CPM - CamL, CPP - CamL, CMP - CamL
 
 	const LCamX, LCamY, LCamZ = -vector.dot(Rel, RightA), -vector.dot(Rel, UpA), -vector.dot(Rel, LookA)
-	const SunX, SunY, SunZ = vector.dot(RightA, SUN_VEC), vector.dot(UpA, SUN_VEC), vector.dot(LookA, SUN_VEC)
+	const SunVec = (Cam :: LitCameraFrame).SunVec
+	const SunX, SunY, SunZ = vector.dot(RightA, SunVec), vector.dot(UpA, SunVec), vector.dot(LookA, SunVec)
 	const AllInside = (
 		MinZ >= NEAR_CLIP and MaxZ <= FAR_CLIP
 		and (math.abs(CenterX) + ExtX) <= MinZ * Cam.GuardBandX
@@ -364,6 +382,7 @@ end
 
 --[=[
 	Updates cached camera basis SIMD vectors, projection scalars, and precomputed guardband clip plane vectors.
+	Also writes the time-of-day lighting into the frame (Night.WriteLight) so workers get it with the camera.
 	@param RendererObj any -- Renderer state table holding CameraFrame and cached projection values.
 	@param CamCF CFrame -- Current camera world CFrame.
 	@param CamFOV number -- Vertical field of view in degrees.
@@ -409,13 +428,15 @@ function RenderEntityStageHelper.SyncCameraCache(
 		Frame.PlaneBottom = vector.create(0, 1, GuardY)
 		Frame.PlaneTop = vector.create(0, -1, GuardY)
 	end
+
+	Night.WriteLight(Frame)
 end
 
 --[=[
 	Transforms and stages a contiguous slice of entities `[0 .. Slice.Count - 1]` from raw ECS component
 	buffers into dual 32-byte untextured and 64-byte textured triangle buffers.
 	@param Slice EntitySlice -- Input ECS component slice buffers and count.
-	@param Cam CameraFrame -- Cached camera basis and projection frustum planes.
+	@param Cam CameraFrame -- Cached camera basis and projection frustum planes (plus lighting from Night.WriteLight).
 	@param Scratch StageScratch -- Pre-allocated per-worker vertex and clip scratch buffers.
 	@param Out StageOutput -- Output dual-stream triangle buffers and row-work accumulator.
 	@return (number, number) -- (UntexTriangleCount, TexTriangleCount).
@@ -433,6 +454,12 @@ function RenderEntityStageHelper.StageEntitySlice(
 	if EntityCount <= 0 then
 		return 0, 0
 	end
+
+	-- this frame's light, taken from the camera frame (works the same on the controller and in every worker)
+	const Lit = Cam :: LitCameraFrame
+	const SunVec = Lit.SunVec
+	AmbR, AmbG, AmbB = Lit.AmbR, Lit.AmbG, Lit.AmbB
+	DirR, DirG, DirB = Lit.DirR, Lit.DirG, Lit.DirB
 
 	const PosBuf, SizeBuf, DirBuf = Slice.PosBuf, Slice.SizeBuf, Slice.DirBuf
 	const VisBuf, PropBuf = Slice.VisBuf, Slice.PropBuf
@@ -472,7 +499,7 @@ function RenderEntityStageHelper.StageEntitySlice(
 		const IsVisible, LocalCam, HalfSize, LocalSun, AllInside = RenderMath.TransformShapeCameraVertices(
 			PosBuf, DirBuf, SizeBuf, CompOff, DirOff,
 			ShapeMesh.LocalVertices, ShapeMesh.VertexCount, ScreenVerts,
-			Cam.Pos, Cam.Right, Cam.Up, Cam.Look, SUN_VEC, Cam.GuardBandX, Cam.GuardBandY
+			Cam.Pos, Cam.Right, Cam.Up, Cam.Look, SunVec, Cam.GuardBandX, Cam.GuardBandY
 		)
 		if not IsVisible then
 			continue

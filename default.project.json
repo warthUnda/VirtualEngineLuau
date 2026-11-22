@@ -6,6 +6,9 @@
       "Shared": {
         "$path": "src/shared"
       },
+      "SharedGameplay": {
+        "$path": "src/sharedGameplay"
+      },
       "Packages": {
         "$path": "Packages"
       },
@@ -16,15 +19,25 @@
     "ServerScriptService": {
       "Server": {
         "$path": "src/server"
+      },
+      "ServerGameplay": {
+        "$path": "src/serverGameplay"
       }
     },
     "StarterPlayer": {
       "StarterPlayerScripts": {
         "Client": {
           "$path": "src/client"
+        },
+        "ClientGameplay": {
+          "$path": "src/clientGameplay"
         }
       },
-      "StarterCharacterScripts": {}
+      "StarterCharacterScripts": {
+        "Character": {
+          "$path": "src/character"
+        }
+      }
     },
     "StarterGui": {
       "GuiScripts": {

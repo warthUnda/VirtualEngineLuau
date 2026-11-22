@@ -1,11 +1,13 @@
 -- combat
 -- sends attacks to the server and keeps the health the server tells us about
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
-local DamageConfigs = require(game.ReplicatedStorage.Shared.Configs.DamageConfigs)
-local Packets = require(game.ReplicatedStorage.Shared.Network.Packets)
-local GoodSignal = require(game.ReplicatedStorage.Packages.GoodSignal)
+local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
+local DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
+local Packets = require(SharedGameplay:WaitForChild("Network"):WaitForChild("Packets"))
+local GoodSignal = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("GoodSignal"))
 
 local Combat = {}
 

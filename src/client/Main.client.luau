@@ -6,18 +6,19 @@ if not game:IsLoaded() then
 end
 
 local ClientFolder = script.Parent
+local ClientGameplayFolder = ClientFolder.Parent:WaitForChild("ClientGameplay")
 local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 local SystemsFolder = SharedFolder:WaitForChild("Systems")
 
 local EcsStorage = require(ClientFolder.EcsStorage)
-local Player = require(ClientFolder.Player)
-local Combat = require(ClientFolder.Combat)
+local Player = require(ClientGameplayFolder:WaitForChild("Player"))
+local Combat = require(ClientGameplayFolder:WaitForChild("Combat"))
 local Renderer = require(SystemsFolder:WaitForChild("Render"))
 local BVH = require(SystemsFolder:WaitForChild("Bvh"))
 local ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
-local SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("SettingsComponent"))
+local SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"))
 local VerticeFile = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("VerticeFile"))
-local HealthBar = require(ClientFolder.HealthBar)
+local HealthBar = require(ClientGameplayFolder:WaitForChild("UI"):WaitForChild("HealthBar"))
 
 local function BuildBvhFromStorage(): BVH.Node?
 	local Storage = EcsStorage.GetStorage()

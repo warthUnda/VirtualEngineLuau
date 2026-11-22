@@ -1,3 +1,0 @@
-local BvhConfig = {}
-
-return BvhConfig

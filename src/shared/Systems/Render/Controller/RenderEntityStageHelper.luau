@@ -21,7 +21,7 @@ const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
-const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("SettingsComponent"))
+const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
 const VerticeFile = require(RenderRoot:WaitForChild("Core"):WaitForChild("VerticeFile"))
 const RenderMath = require(RenderRoot:WaitForChild("Core"):WaitForChild("RenderMath"))
 

@@ -21,8 +21,10 @@ const CoreFolder = RenderRoot:WaitForChild("Core")
 
 -- Libraries --
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
+const CameraConfig = require(ConfigsFolder:WaitForChild("CameraConfig"))
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
+const CameraService = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Camera"):WaitForChild("CameraService"))
 const VerticeFile = require(CoreFolder:WaitForChild("VerticeFile"))
 const BufferHelper = require(CoreFolder:WaitForChild("BufferHelper"))
 const TileRasterizerMath = require(CoreFolder:WaitForChild("TileRasterizerMath"))
@@ -47,6 +49,7 @@ const STAGED_TRIANGLE_CAPACITY = RenderConfig.StagedTriangleCapacity :: number
 const CLIP_SCRATCH_BYTES = RenderConfig.ClipScratchBufferBytes :: number
 const PARALLEL_STAGE_THRESHOLD = RenderConfig.ParallelStageEntityThreshold :: number
 const USE_BVH_CULL = ((RenderConfig :: any).UseBvhCulling ~= false) :: boolean
+const DEFAULT_CAMERA_VIEW = CameraConfig.DefaultCameraView :: string
 
 export type RenderOptions = {
 	Width: number?,
@@ -54,6 +57,7 @@ export type RenderOptions = {
 	GuiName: string?,
 	Storage: EcsTypes.EcsStorageTable?,
 	MatchViewportAspect: boolean?,
+	Camera: CameraService.CameraObject?,
 }
 
 export type RenderObject = {
@@ -66,6 +70,7 @@ export type RenderObject = {
 	MatchViewportAspect: boolean,
 	GuiName: string,
 	Storage: EcsTypes.EcsStorageTable?,
+	Camera: CameraService.CameraObject,
 	CameraFrame: RenderEntityStageHelper.CameraFrame,
 	CachedCameraCFrame: CFrame?,
 	CachedCameraPosVec: vector,
@@ -445,6 +450,7 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 		MatchViewportAspect = MatchViewportAspect,
 		GuiName = Opts.GuiName or DEFAULT_GUI_NAME,
 		Storage = Opts.Storage,
+		Camera = Opts.Camera or CameraService.GetActiveCamera(),
 		CameraFrame = {
 			Pos = vector.zero,
 			Right = vector.create(1, 0, 0),
@@ -634,6 +640,11 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 	self.WorkerActors = Actors
 	self.WorkerFolder = WorkerFolder
 	self.WorkerConnections = Connections
+	if ShouldBindWorkers then
+		const BoundCamera = self.Camera
+		BoundCamera:SetCameraHost(nil)
+		BoundCamera:SetCameraView(DEFAULT_CAMERA_VIEW)
+	end
 	self.LastTextureVersion = TextureTable.GetVersion()
 	self.LoadedTextureBuffers = TextureTable.GetAllCachedBuffers()
 	self.PendingImageSyncFrames = TEXTURE_SYNC_BROADCAST_FRAMES
@@ -673,12 +684,13 @@ function Renderer.DrawFrame(
 	end
 
 	const ActiveCamera = workspace.CurrentCamera
-	const CameraCFrame = CameraCFrameOverride or (if ActiveCamera then ActiveCamera.CFrame else nil)
-	const CameraFOV = CameraFOVOverride or (if ActiveCamera then ActiveCamera.FieldOfView else nil)
+	const BoundCamera = self.Camera
+	const CameraCFrame = CameraCFrameOverride or BoundCamera.CameraCFrame
+	const CameraFOV = CameraFOVOverride or BoundCamera.CameraFOV
 	if not CameraCFrame or not CameraFOV then
 		if not self.WarnedNoCamera then
 			self.WarnedNoCamera = true
-			warn("[Renderer] No CurrentCamera available, skipping frame.")
+			warn("[Renderer] No active camera available, skipping frame.")
 		end
 		return false
 	end

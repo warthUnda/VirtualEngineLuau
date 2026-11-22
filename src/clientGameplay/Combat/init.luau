@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
+local CameraStore = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
 local DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
 local Packets = require(SharedGameplay:WaitForChild("Network"):WaitForChild("Packets"))
 local GoodSignal = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("GoodSignal"))
@@ -24,10 +25,7 @@ function Combat.GetHealth(UserId: number): number
 end
 
 function Combat.Attack()
-	local Camera = workspace.CurrentCamera
-	if not Camera then
-		return
-	end
+	local LookVector = CameraStore.GetCameraLook()
 
 	-- this cooldown only saves bandwidth, the server has its own and doesn't trust this one
 	local Now = os.clock()
@@ -36,7 +34,7 @@ function Combat.Attack()
 	end
 	LastSent = Now
 
-	Packets.Attack.send({ Direction = Camera.CFrame.LookVector })
+	Packets.Attack.send({ Direction = LookVector })
 end
 
 function Combat.Initialize()

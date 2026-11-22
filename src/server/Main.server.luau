@@ -1,4 +1,7 @@
+local Players = game:GetService("Players")
 local ServerScriptService = game:GetService("ServerScriptService")
+
+Players.CharacterAutoLoads = false
 
 local ServerGameplay = ServerScriptService:WaitForChild("ServerGameplay")
 

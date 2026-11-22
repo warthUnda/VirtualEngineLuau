@@ -210,16 +210,23 @@ local function traverse(node: Node, origin: Vector3, dir: Vector3, invDir: Vecto
 	end
 end
 
-function BVH.raycast(root: Node, origin: Vector3, direction: Vector3, maxDistance: number?): Hit?
+local function safeInverse(value: number): number
+	if math.abs(value) < 1e-12 then
+		return if value < 0 then -1e12 else 1e12
+	end
+	return 1 / value
+end
+
+function BVH.raycast(root: Node, origin: Vector3, direction: Vector3, maxDistance: number?): (Hit?, number?)
 	local dir = direction.Unit -- normalized, so t is a real distance
-	local invDir = Vector3.new(1 / dir.X, 1 / dir.Y, 1 / dir.Z)
+	local invDir = Vector3.new(safeInverse(dir.X), safeInverse(dir.Y), safeInverse(dir.Z))
 
 	local best: Best = { t = maxDistance or DEFAULT_MAX_DISTANCE, triangle = nil }
 	traverse(root, origin, dir, invDir, best)
 
 	local tri = best.triangle
 	if not tri then
-		return nil
+		return nil, nil
 	end
 
 	local normal = (tri.b - tri.a):Cross(tri.c - tri.a).Unit
@@ -228,7 +235,8 @@ function BVH.raycast(root: Node, origin: Vector3, direction: Vector3, maxDistanc
 		position = origin + dir * best.t,
 		normal = normal,
 		triangle = tri,
-	}
+	},
+		best.t
 end
 
 return BVH

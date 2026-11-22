@@ -121,13 +121,6 @@ local function RegisterPart(descendant: Instance): boolean
 	PartToId[descendant] = Id
 	IdToPart[Id] = descendant
 
-	-- free the id when the part leaves workspace, this also covers anchored parts
-	PartConnections[descendant] = descendant.AncestryChanged:Connect(function()
-		if not descendant:IsDescendantOf(workspace) then
-			FreeEntity(descendant)
-		end
-	end)
-
 	local CFrameValue = descendant.CFrame
 	local Color = descendant.Color
 	local R = math.round(Color.R * 255)
@@ -202,7 +195,13 @@ function EcsModule.UpdateMovingParts()
 			local cf = part.CFrame
 			ComponentLibrary.AddPositionComponent(part.Position, entry.Id, EcsStorageTable)
 			ComponentLibrary.AddOrientationComponent(part.Orientation, entry.Id, EcsStorageTable)
-			ComponentLibrary.AddDirectionComponent(cf.RightVector, cf.UpVector, cf.LookVector, entry.Id, EcsStorageTable)
+			ComponentLibrary.AddDirectionComponent(
+				cf.RightVector,
+				cf.UpVector,
+				cf.LookVector,
+				entry.Id,
+				EcsStorageTable
+			)
 		end
 	end
 end

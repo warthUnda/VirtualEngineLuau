@@ -11,7 +11,9 @@ local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 local SystemsFolder = SharedFolder:WaitForChild("Systems")
 
 local EcsStorage = require(ClientFolder.EcsStorage)
-local Player = require(ClientGameplayFolder:WaitForChild("Player"))
+local Player = require(SystemsFolder:WaitForChild("Player"))
+local CameraService = require(SystemsFolder:WaitForChild("Camera"):WaitForChild("CameraService"))
+local CameraStore = require(SystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
 local Combat = require(ClientGameplayFolder:WaitForChild("Combat"))
 local Renderer = require(SystemsFolder:WaitForChild("Render"))
 local BVH = require(SystemsFolder:WaitForChild("Bvh"))
@@ -36,7 +38,8 @@ local function BuildBvhFromStorage(): BVH.Node?
 			continue
 		end
 
-		local ShapeId = bit32.band(bit32.rshift(Settings, SettingsComponent.ShapeIdBitOffset), SettingsComponent.MaxShapeId)
+		local ShapeId =
+			bit32.band(bit32.rshift(Settings, SettingsComponent.ShapeIdBitOffset), SettingsComponent.MaxShapeId)
 		local ShapeMesh = VerticeFile.GetShapeData(ShapeId)
 
 		local Position = ComponentLibrary.ReadPositionComponent(EntityId, Storage)
@@ -105,20 +108,28 @@ HealthBar.Initialize()
 
 RunService.RenderStepped:Connect(function(dt: number)
 	EcsStorage.UpdateMovingParts()
-	PlayerInstance:Step(dt)
-	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 
 	if BvhDirty then
 		BvhRoot = BuildBvhFromStorage()
 		BvhDirty = false
 	end
 
-	local Camera = workspace.CurrentCamera
-	if BvhRoot and Camera then
-		local CameraCFrame = Camera.CFrame
+	PlayerInstance:Step(dt, BvhRoot)
+	CameraService:Step()
+	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
+
+	if BvhRoot then
+		local CameraCFrame = CameraStore.GetCameraTable().CameraCFrame
 		local Hit = BVH.raycast(BvhRoot, CameraCFrame.Position, CameraCFrame.LookVector)
 		if Hit then
 			print("hi")
 		end
 	end
 end)
+
+task.wait(5)
+for i, descendant in workspace:GetDescendants() do
+	if descendant:IsA("Part") and not descendant:IsA("Terrain") then
+		descendant:Destroy()
+	end
+end

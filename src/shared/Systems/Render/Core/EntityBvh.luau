@@ -22,7 +22,7 @@
 const Bvh = require(script.Parent:WaitForChild("Bvh"))
 const EcsConfigs = require(script.Parent.Parent.Parent.Parent:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(script.Parent.Parent.Parent.Parent:WaitForChild("Types"):WaitForChild("EcsTypes"))
-const SettingsComponent = require(script.Parent.Parent.Parent:WaitForChild("Ecs"):WaitForChild("SettingsComponent"))
+const SettingsComponent = require(script.Parent.Parent.Parent:WaitForChild("Ecs"))
 
 -- Configs --
 const POSITION_STRIDE = EcsConfigs.PositionStride :: number

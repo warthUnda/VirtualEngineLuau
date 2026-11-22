@@ -1,6 +1,9 @@
 -- player module
 -- handles local player state and lifecycle
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Bvh = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems"):WaitForChild("Bvh"))
 local MovementApplier = require(script.MovementApplier)
 
 local MOVE_SPEED = 16
@@ -57,15 +60,19 @@ function Player:Initialize(initialPosition: Vector3?, initialOrientation: Vector
 	self.Enabled = true
 end
 
-function Player:Step(dt: number)
+function Player:Step(dt: number, BvhRoot: Bvh.Node?)
 	if not self.Enabled then
 		return
 	end
 
-	local moveDir = MovementApplier.Step()
+	local moveDir, upOffset = MovementApplier.Step(SingletonData.Position, BvhRoot)
 	if moveDir.Magnitude > 0 then
 		SingletonData.Direction = moveDir
 		SingletonData.Position += moveDir * MOVE_SPEED * dt
+	end
+
+	if upOffset > 0 then
+		SingletonData.Position += Vector3.new(0, upOffset, 0)
 	end
 end
 

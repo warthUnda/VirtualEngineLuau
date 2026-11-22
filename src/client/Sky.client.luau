@@ -16,6 +16,7 @@ const RunService = game:GetService("RunService")
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
+const CameraStore = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
 
 -- Configs --
 const RENDER_GUI_NAME = RenderConfig.RendererScreenGuiName :: string
@@ -117,18 +118,18 @@ Connection = RunService.RenderStepped:Connect(function()
 		return
 	end
 
-	const Camera = workspace.CurrentCamera
-	if not Camera then
+	const CamTable = CameraStore.GetCameraTable()
+	if not CamTable then
 		return
 	end
 
-	const CamCF = Camera.CFrame
+	const CamCF = CamTable.CameraCFrame
 	const LookY = CamCF.LookVector.Y
 	const RightY = CamCF.RightVector.Y
 	const UpY = CamCF.UpVector.Y
 
 	-- focal length measured in screen heights, doesn't depend on the render resolution
-	const FocalFrac = 0.5 / math.tan(math.rad(Camera.FieldOfView) * 0.5)
+	const FocalFrac = 0.5 / math.tan(math.rad(CamTable.CameraFOV) * 0.5)
 
 	-- roll: tilt the frame so its "up" lines up with where world up lands on the screen.
 	-- when you look straight up or down there's no roll to speak of, so keep the old one

@@ -15,15 +15,30 @@ const AssetService = game:GetService("AssetService") :: AssetService
 
 -- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const WorkerTemplate = RenderRoot:WaitForChild("Worker"):WaitForChild("ParallelWorker") :: LocalScript
 
 -- Libraries --
-const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
-const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
-const RenderMath = require(RenderRoot:WaitForChild("Core"):WaitForChild("RenderMath"))
+-- NOTE: these requires are written as one inline chain on purpose. The Luau language server
+-- cannot follow requires that go through `const` aliases, so aliased versions show false
+-- "Unknown require" errors in VS Code. At runtime this is identical to the aliased form.
+const RenderConfig = require(
+	game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("RenderConfig")
+)
+const EcsConfigs = require(
+	game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("EcsConfigs")
+)
+const EcsTypes = require(
+	game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("Types"):WaitForChild("EcsTypes")
+)
+const RenderMath = require(
+	game:GetService("ReplicatedStorage")
+		:WaitForChild("Shared")
+		:WaitForChild("Systems")
+		:WaitForChild("Render")
+		:WaitForChild("Core")
+		:WaitForChild("RenderMath")
+)
 const WorkerPartitionHelper = require(script.Parent:WaitForChild("WorkerPartitionHelper"))
 
 -- Configs --
@@ -267,7 +282,7 @@ function RenderWorkerGateway.DispatchStageChunks(
 	Cam: RenderMath.CameraFrame,
 	FrameId: number
 ): number
-	const WorkerCount = #WorkerActors :: number
+	const WorkerCount = #WorkerActors
 	if WorkerCount <= 0 or EntityCount <= 0 then
 		return 0
 	end
@@ -289,13 +304,17 @@ function RenderWorkerGateway.DispatchStageChunks(
 		const VisBytes = ChunkCount * VISUAL_STRIDE :: number
 		const PropBytes = ChunkCount * PROPERTIES_STRIDE :: number
 
-		if CachedStageChunkCap[i] ~= ChunkCount then
-			CachedStageChunkCap[i] = ChunkCount
-			CachedPosSlices[i] = buffer.create(CompBytes)
-			CachedSizeSlices[i] = buffer.create(CompBytes)
-			CachedDirSlices[i] = buffer.create(DirBytes)
-			CachedVisSlices[i] = buffer.create(VisBytes)
-			CachedPropSlices[i] = buffer.create(PropBytes)
+		-- Slice buffers are reused with slack so a changing visible-entity count (BVH culling)
+		-- does not reallocate 5 buffers per chunk every frame.
+		const Cap = CachedStageChunkCap[i] :: number
+		if Cap < ChunkCount or ChunkCount < Cap * 0.5 then
+			const NewCap = math.ceil(ChunkCount * 1.25) :: number
+			CachedStageChunkCap[i] = NewCap
+			CachedPosSlices[i] = buffer.create(NewCap * COMPONENT_STRIDE)
+			CachedSizeSlices[i] = buffer.create(NewCap * COMPONENT_STRIDE)
+			CachedDirSlices[i] = buffer.create(NewCap * DIRECTION_STRIDE)
+			CachedVisSlices[i] = buffer.create(NewCap * VISUAL_STRIDE)
+			CachedPropSlices[i] = buffer.create(NewCap * PROPERTIES_STRIDE)
 		end
 		const PosSlice = CachedPosSlices[i]
 		const SizeSlice = CachedSizeSlices[i]

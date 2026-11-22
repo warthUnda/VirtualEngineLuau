@@ -2,18 +2,10 @@
 --!native
 --!optimize 2
 
--- Services --
-const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
-
--- Libraries --
-const RenderConfig =
-	require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("RenderConfig"))
-
 -- Configs --
-const CLEAR_R = RenderConfig.ClearColorR :: number
-const CLEAR_G = RenderConfig.ClearColorG :: number
-const CLEAR_B = RenderConfig.ClearColorB :: number
-const PACKED_CLEAR_COLOR = bit32.bor(CLEAR_R, bit32.lshift(CLEAR_G, 8), bit32.lshift(CLEAR_B, 16), 0xFF000000) :: number
+-- fully transparent (alpha 0) so the sky gradient behind the ImageLabel shows through every pixel no triangle covers
+-- (RenderConfig.ClearColorR/G/B aren't used anymore, the sky colors live in Sky.client)
+const PACKED_CLEAR_COLOR = 0 :: number
 
 -- Variables --
 local ClearTemplateSize = 0 :: number

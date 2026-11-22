@@ -26,6 +26,7 @@ const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTyp
 const VerticeFile = require(CoreFolder:WaitForChild("VerticeFile"))
 const BufferHelper = require(CoreFolder:WaitForChild("BufferHelper"))
 const TileRasterizerMath = require(CoreFolder:WaitForChild("TileRasterizerMath"))
+const EntityBvh = require(CoreFolder:WaitForChild("EntityBvh"))
 const TextureTable = require(RenderRoot:WaitForChild("Texture"):WaitForChild("TextureTable"))
 const RenderEntityStageHelper = require(ControllerFolder:WaitForChild("RenderEntityStageHelper"))
 const RenderWorkerGateway = require(ControllerFolder:WaitForChild("RenderWorkerGateway"))
@@ -45,6 +46,7 @@ const TEXTURE_SYNC_BROADCAST_FRAMES = RenderConfig.TextureSyncBroadcastFrames ::
 const STAGED_TRIANGLE_CAPACITY = RenderConfig.StagedTriangleCapacity :: number
 const CLIP_SCRATCH_BYTES = RenderConfig.ClipScratchBufferBytes :: number
 const PARALLEL_STAGE_THRESHOLD = RenderConfig.ParallelStageEntityThreshold :: number
+const USE_BVH_CULL = ((RenderConfig :: any).UseBvhCulling ~= false) :: boolean
 
 export type RenderOptions = {
 	Width: number?,
@@ -96,6 +98,7 @@ export type RenderObject = {
 	StagedTriangleCapacity: number,
 	WarnedNoStorage: boolean,
 	WarnedNoCamera: boolean,
+		CullBvh: EntityBvh.EntityBvh?,
 	WorkerFolder: Folder?,
 	WorkerConnections: { RBXScriptConnection },
 	WorkerActors: { Actor },
@@ -490,6 +493,7 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 		StagedTriangleCapacity = StagedCapacity,
 		WarnedNoStorage = false,
 		WarnedNoCamera = false,
+				CullBvh = nil :: EntityBvh.EntityBvh?,
 		WorkerFolder = nil :: Folder?,
 		WorkerConnections = {} :: { RBXScriptConnection },
 		WorkerActors = {} :: { Actor },
@@ -713,6 +717,24 @@ function Renderer.DrawFrame(
 		then math.clamp(EntityCountOverride, 0, MaxSlots)
 		else MaxSlots :: number
 
+	const MaxSlots = buffer.len(Storage.Settings) // PROPERTIES_STRIDE :: number
+	const SceneCount = if EntityCountOverride ~= nil
+		then math.clamp(EntityCountOverride, 0, MaxSlots)
+		else MaxSlots :: number
+
+	local StageStorage = Storage
+	local EntityCount = SceneCount
+	if USE_BVH_CULL and SceneCount > 0 then
+		local CullBvh = self.CullBvh
+		if CullBvh == nil then
+			CullBvh = EntityBvh.new(SceneCount)
+			self.CullBvh = CullBvh
+		end
+		EntityBvh.Update(CullBvh, Storage, SceneCount)
+		EntityCount = EntityBvh.Cull(CullBvh, self.CameraFrame)
+		StageStorage = EntityBvh.Pack(CullBvh, Storage, EntityCount) :: any
+	end
+
 	if EntityCount <= 0 then
 		uploadSyncClearFrame(self, Width, Height)
 		return true
@@ -720,7 +742,7 @@ function Renderer.DrawFrame(
 
 	const WorkersReady = areWorkersReady(WorkerActors)
 	if not WorkersReady then
-		rasterizeSynchronously(self, Storage, EntityCount, Width, Height)
+		rasterizeSynchronously(self, StageStorage, EntityCount, Width, Height)
 		return true
 	end
 
@@ -743,7 +765,7 @@ function Renderer.DrawFrame(
 	if EntityCount <= PARALLEL_STAGE_THRESHOLD then
 		const StageStart = os.clock() :: number
 		const UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitiesDual(
-			Storage,
+			StageStorage,
 			self.CameraFrame,
 			self.StageScratch,
 			self.StageOutput,
@@ -794,7 +816,7 @@ function Renderer.DrawFrame(
 	end
 
 	const DispatchedChunks =
-		RenderWorkerGateway.DispatchStageChunks(WorkerActors, Storage, EntityCount, self.CameraFrame, FrameId) :: number
+		RenderWorkerGateway.DispatchStageChunks(WorkerActors, StageStorage, EntityCount, self.CameraFrame, FrameId) :: number
 	self.ExpectedStageChunks = DispatchedChunks
 	self.FrameInFlight = DispatchedChunks > 0
 	self.LastGatherCpuTime = os.clock() - NowClock

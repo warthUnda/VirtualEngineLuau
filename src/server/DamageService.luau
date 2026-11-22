@@ -1,6 +1,6 @@
 -- server side damage
--- the client never tells us how much damage or who got hit, it only says
--- "i attacked in this direction" and we work out the rest ourselves
+-- the client only says "i attacked in this direction"
+-- who got hit and how much is all worked out here
 
 local Players = game:GetService("Players")
 
@@ -21,16 +21,21 @@ type PlayerState = {
 	LastAttack: number,
 }
 
--- keyed by the Player itself so it lines up with PlayerRemoving
+-- keyed by the Player so it matches PlayerRemoving
 local States: { [Player]: PlayerState } = {}
 
 local DamageService = {}
 
-local function BroadcastHealth(Player: Player, Health: number)
-	Packets.HealthChanged.sendToAll({
+-- ceil so 0.4 hp left doesn't look dead
+local function MakeHealthPacket(Player: Player, Health: number)
+	return {
 		UserId = Player.UserId,
-		Health = math.ceil(Health), -- ceil so something with 0.4 hp left doesn't show as dead
-	})
+		Health = math.ceil(Health),
+	}
+end
+
+local function BroadcastHealth(Player: Player, Health: number)
+	Packets.HealthChanged.sendToAll(MakeHealthPacket(Player, Health))
 end
 
 local function Kill(Player: Player)
@@ -41,15 +46,15 @@ local function Kill(Player: Player)
 	end
 end
 
--- the one place health goes down. other systems (traps, falling, whatever) should call this too
--- Attacker isn't used yet but a kill feed / score is going to need it
+-- health only goes down through here, traps / fall damage / whatever should call this too
+-- Attacker isn't used yet, a kill feed will need it
 function DamageService.ApplyDamage(Victim: Player, Amount: number, Attacker: Player?)
 	local State = States[Victim]
 	if not State or State.Health <= 0 then
 		return
 	end
 
-	-- cheap guard, NaN or negative damage would heal people
+	-- nan or negative would heal people
 	if Amount ~= Amount or Amount <= 0 then
 		return
 	end
@@ -63,7 +68,7 @@ function DamageService.ApplyDamage(Victim: Player, Amount: number, Attacker: Pla
 end
 
 local function HandleAttack(Data: any, Player: Player)
-	-- cheapest check first, so a flood of packets doesn't cost us anything else
+	-- rate limit first, it's the cheapest check
 	if not InputValidator.CheckRate(Player, "Attack") then
 		return
 	end
@@ -73,7 +78,6 @@ local function HandleAttack(Data: any, Player: Player)
 		return
 	end
 
-	-- ByteNet should always give us a table, but we don't assume anything about the client
 	if typeof(Data) ~= "table" then
 		InputValidator.Strike(Player, "attack data wasn't a table")
 		return
@@ -85,8 +89,8 @@ local function HandleAttack(Data: any, Player: Player)
 		return
 	end
 
-	-- cooldown is checked on the server, the client one is only there to save bandwidth
-	-- this only logs, lag can make an honest player land here so it's not a strike
+	-- server side cooldown, the client one just saves bandwidth
+	-- no strike here, lag can make honest players land on this
 	local Now = os.clock()
 	if Now - State.LastAttack < AttackCooldown - CooldownTolerance then
 		InputValidator.Reject(Player, "attacked too fast")
@@ -100,7 +104,7 @@ local function HandleAttack(Data: any, Player: Player)
 		return
 	end
 
-	-- the origin is the attackers real head on the server, never something the client sent
+	-- ray starts at the attackers real head, never something the client sent
 	local Params = RaycastParams.new()
 	Params.FilterType = Enum.RaycastFilterType.Exclude
 	Params.FilterDescendantsInstances = { Character }
@@ -110,7 +114,7 @@ local function HandleAttack(Data: any, Player: Player)
 		return
 	end
 
-	-- walls and other stuff get hit first and stop the ray, so no shooting through them
+	-- walls get hit first so no shooting through them
 	local HitModel = Result.Instance:FindFirstAncestorWhichIsA("Model")
 	local Victim = HitModel and Players:GetPlayerFromCharacter(HitModel)
 	if not Victim then
@@ -125,13 +129,25 @@ local function HandleAttack(Data: any, Player: Player)
 	DamageService.ApplyDamage(Victim, Damage, Player)
 end
 
+-- new client asks for everyones health, we only answer that client
+-- this is what fixes late joiners seeing everyone at full hp
+local function HandleHealthRequest(_: any, Player: Player)
+	if not InputValidator.CheckRate(Player, "RequestHealth") then
+		return
+	end
+
+	for OtherPlayer, State in States do
+		Packets.HealthChanged.sendTo(MakeHealthPacket(OtherPlayer, State.Health), Player)
+	end
+end
+
 local function OnCharacterAdded(Player: Player, Character: Model)
 	local State = States[Player]
 	if not State then
 		return
 	end
 
-	-- fresh life, fresh health
+	-- new life, full health
 	State.Health = MaxHealth
 	BroadcastHealth(Player, State.Health)
 
@@ -141,7 +157,7 @@ local function OnCharacterAdded(Player: Player, Character: Model)
 	end
 
 	Humanoid.Died:Connect(function()
-		-- covers dying from things that aren't us too (void, reset button)
+		-- also catches deaths we didn't cause (void, reset button)
 		local CurrentState = States[Player]
 		if CurrentState and Player.Character == Character then
 			CurrentState.Health = 0
@@ -160,7 +176,7 @@ local function OnPlayerAdded(Player: Player)
 		OnCharacterAdded(Player, Character)
 	end)
 
-	-- the character can already exist by the time we get here
+	-- character might already be there
 	if Player.Character then
 		task.spawn(OnCharacterAdded, Player, Player.Character)
 	end
@@ -168,13 +184,14 @@ end
 
 function DamageService.Start()
 	Packets.Attack.listen(HandleAttack)
+	Packets.RequestHealth.listen(HandleHealthRequest)
 
 	Players.PlayerAdded:Connect(OnPlayerAdded)
 	Players.PlayerRemoving:Connect(function(Player)
 		States[Player] = nil
 	end)
 
-	-- anyone who joined before Start ran
+	-- players that joined before Start ran
 	for _, Player in Players:GetPlayers() do
 		OnPlayerAdded(Player)
 	end

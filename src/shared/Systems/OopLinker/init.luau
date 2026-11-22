@@ -1,5 +1,6 @@
--- oop linker module
--- links OOP object instances to ECS entity slots via a 10-bit ID in Settings
+-- oop linker
+-- links oop objects to ecs entities, bit 2 of Settings says there is one
+-- and the id itself sits in bits 22 to 31
 
 local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
 local EcsTypes = require(game.ReplicatedStorage.Shared.Types.EcsTypes)
@@ -20,6 +21,7 @@ export type OopLinker = typeof(setmetatable(
 		ClassName: string,
 		EcsStorage: EcsTypes.EcsStorageTable?,
 		OopList: { any },
+		FreedConnection: any?,
 	},
 	OopLinker
 ))
@@ -63,6 +65,13 @@ function OopLinker:AddOopObjectToEcs(
 		return nil
 	end
 
+	-- dead slots don't get an oop id
+	if not ComponentLibrary.IsAlive(EntityId, Storage) then
+		warn("[OopLinker] EntityId is not alive:", EntityId)
+		return nil
+	end
+
+	-- 0 means nothing is linked yet
 	local ExistingOopId = ComponentLibrary.GetOopId(EntityId, Storage)
 	if ExistingOopId ~= 0 then
 		OopList.OopList[ExistingOopId] = OopObject
@@ -76,7 +85,7 @@ function OopLinker:AddOopObjectToEcs(
 	end
 
 	OopList.OopList[OopId] = OopObject
-	ComponentLibrary.SetOopId(OopId, EntityId, Storage)
+	ComponentLibrary.SetOopId(OopId, EntityId, Storage) -- sets the has oop bit too
 
 	return OopId
 end
@@ -107,34 +116,71 @@ function OopLinker:RemoveOopObjectFromEcs(EntityId: number, EcsStorage: EcsTypes
 	end
 
 	OopList.OopList[OopId] = nil
-	ComponentLibrary.SetOopId(0, EntityId, Storage)
+	ComponentLibrary.SetOopId(0, EntityId, Storage) -- clears the has oop bit too
 	table.insert(FreeOopIds, OopId)
 
 	return true
 end
 
-function OopLinker:IsA(ObjectA: any, ObjectB: any, EcsStorage: EcsTypes.EcsStorageTable?): boolean
-	local ResolvedA = if type(ObjectA) == "number"
-		then self:GetOopObjectFromEcs(ObjectA, EcsStorage)
-		else ObjectA
-	local ResolvedB = if type(ObjectB) == "number"
-		then self:GetOopObjectFromEcs(ObjectB, EcsStorage)
-		else ObjectB
-
-	if type(ResolvedA) ~= "table" or type(ResolvedB) ~= "table" then
-		return false
+-- gets a class name out of whatever IsA was given
+-- string = already a class name
+-- number = entity id, we look up its oop object
+-- table  = oop object, we read its ClassName
+local function ResolveClassName(
+	Linker: OopLinker,
+	Value: any,
+	EcsStorage: EcsTypes.EcsStorageTable?
+): string?
+	if type(Value) == "string" then
+		return Value
 	end
 
-	local ClassNameA = ResolvedA.ClassName
-	local ClassNameB = ResolvedB.ClassName
-	if type(ClassNameA) ~= "string" or type(ClassNameB) ~= "string" then
+	local Object = Value
+	if type(Value) == "number" then
+		Object = Linker:GetOopObjectFromEcs(Value, EcsStorage)
+	end
+
+	if type(Object) ~= "table" then
+		return nil
+	end
+
+	local ClassName = Object.ClassName
+	if type(ClassName) ~= "string" then
+		return nil
+	end
+
+	return ClassName
+end
+
+function OopLinker:IsA(ObjectA: any, ObjectB: any, EcsStorage: EcsTypes.EcsStorageTable?): boolean
+	local ClassNameA = ResolveClassName(self, ObjectA, EcsStorage)
+	local ClassNameB = ResolveClassName(self, ObjectB, EcsStorage)
+
+	if ClassNameA == nil or ClassNameB == nil then
 		return false
 	end
 
 	return ClassNameA == ClassNameB
 end
 
+-- connect this to EcsStorage.EntityFreed so freed entities give their oop slot back
+-- otherwise the 1023 slots slowly run out
+function OopLinker:ConnectEntityFreed(Signal: any)
+	if self.FreedConnection then
+		self.FreedConnection:Disconnect()
+	end
+
+	self.FreedConnection = Signal:Connect(function(EntityId: number)
+		self:RemoveOopObjectFromEcs(EntityId)
+	end)
+end
+
 function OopLinker:Destroy()
+	if self.FreedConnection then
+		self.FreedConnection:Disconnect()
+		self.FreedConnection = nil
+	end
+
 	self.EcsStorage = nil
 end
 

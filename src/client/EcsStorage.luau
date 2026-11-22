@@ -225,4 +225,8 @@ function EcsModule.GetStorage(): EcsTypes.EcsStorageTable
 	return EcsStorageTable
 end
 
+function EcsModule.GetEntityCount(): number
+	return CurrentEntityCount
+end
+
 return EcsModule

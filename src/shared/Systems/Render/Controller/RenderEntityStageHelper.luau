@@ -21,6 +21,7 @@ const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
+const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("SettingsComponent"))
 const VerticeFile = require(RenderRoot:WaitForChild("Core"):WaitForChild("VerticeFile"))
 const RenderMath = require(RenderRoot:WaitForChild("Core"):WaitForChild("RenderMath"))
 
@@ -37,7 +38,9 @@ const ECS_VISUAL_STRIDE = EcsConfigs.VisualStride :: number
 const ECS_PROPERTIES_STRIDE = EcsConfigs.SettingsStride :: number
 const TEXTURE_STUDS_PER_TILE = RenderConfig.TextureStudsPerTile :: number
 const INV_TEXTURE_STUDS_PER_TILE = if TEXTURE_STUDS_PER_TILE > 0 then 1 / TEXTURE_STUDS_PER_TILE else 0 :: number
-const FLAG_IS_VISIBLE = bit32.lshift(1, 2) :: number
+const RENDER_MASK = SettingsComponent.RenderMask :: number
+const SHAPE_ID_BIT_OFFSET = 3 :: number
+const MAX_SHAPE_ID = SettingsComponent.MaxShapeId :: number
 const MIN_TRIANGLE_AREA = RenderConfig.MinTriangleArea :: number
 const UNTEXTURED_STRIDE = (RenderConfig.UntexturedBufferLayoutSize or 32) :: number
 const TEXTURED_STRIDE = (RenderConfig.RenderBufferLayoutSize or 64) :: number
@@ -442,14 +445,14 @@ function RenderEntityStageHelper.StageEntitySlice(
 
 	for idx = 0, EntityCount - 1 do
 		const PropReg = buffer.readu32(PropBuf, idx * ECS_PROPERTIES_STRIDE) :: number
-		if PropReg == 0 or not bit32.btest(PropReg, FLAG_IS_VISIBLE) then
+		if bit32.band(PropReg, RENDER_MASK) ~= RENDER_MASK then
 			continue
 		end
 
 		const CompOff = idx * ECS_COMPONENT_STRIDE :: number
 		const DirOff = idx * ECS_DIRECTION_STRIDE :: number
-		const ShapeId = bit32.band(bit32.rshift(PropReg, 13), 7) :: number
-		const TextureId = bit32.band(bit32.rshift(PropReg, 5), 255) :: number
+		const ShapeId = bit32.band(bit32.rshift(PropReg, SHAPE_ID_BIT_OFFSET), MAX_SHAPE_ID) :: number
+		const TextureId = 0 :: number
 		const VisOff = idx * ECS_VISUAL_STRIDE :: number
 		const PartR = if TextureId == 0 then buffer.readu8(VisBuf, VisOff) else 255 :: number
 		const PartG = if TextureId == 0 then buffer.readu8(VisBuf, VisOff + 1) else 255 :: number

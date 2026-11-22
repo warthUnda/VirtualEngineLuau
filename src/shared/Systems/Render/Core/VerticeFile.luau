@@ -56,7 +56,7 @@ local function createFace(
 	const V1 = LocalVertices[Index1]
 	const V2 = LocalVertices[Index2]
 
-	const WindingCross = vector.cross(V2 - V0, V1 - V0)
+	const WindingCross = vector.cross(V1 - V0, V2 - V0)
 	const OutwardNormal = if ExplicitNormal
 		then vector.normalize(ExplicitNormal)
 		else (if vector.magnitude(WindingCross) > 1e-6 then vector.normalize(WindingCross) else vector.create(0, 1, 0))

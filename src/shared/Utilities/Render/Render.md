@@ -42,34 +42,27 @@ ObjectStorage (all world entities)
    ▼  [Scene] RendererCleaner + RenderBVHHelper + CleanerHelper
 RenderECSStorage (visible, frustum-culled, front-to-back sorted entities)
    │
-   ▼  [Pass 1 Dispatch] Renderer:DrawFrame() → RenderWorkerGateway.DispatchStageChunks()
-ParallelWorker ("Stage Entities") → RenderEntityStageHelper.StageEntitySlice()
-   │  Outputs per-chunk: UntexTris (32B), TexTris (64B), Bounds (4B), RowWorkDiff
-   ▼  "Return Staged Geometry" → Renderer (handleStageChunkReturned)
-WorkerPartitionHelper.PartitionWorkerBands() + ScatterDualChunksToWorkers()
+   ▼  [Staging] Renderer:DrawFrame()
+   ├─ EntityCount <= ParallelStageEntityThreshold (default 2000): Single-pass Controller StageEntitiesDual()
+   └─ EntityCount >  ParallelStageEntityThreshold: Parallel Pass-1 "Stage Entities" → "Return Staged Geometry"
    │
-   ▼  [Pass 2 Dispatch] RenderWorkerGateway.DispatchTileBands()
+   ▼  WorkerPartitionHelper.PartitionWorkerBands() + ScatterDualChunksToWorkers()
+   │
+   ▼  [Raster Dispatch] RenderWorkerGateway.DispatchTileBands()
 ParallelWorker ("Execute Rendering") → TileRasterizerMath.RasterizeBandDual()
    │  Bins triangles into 32×32 tiles → Hi-Z test → Untex/Tex tile raster → BandPixelBuf
-   ▼  "Return Render Calculations" → RenderWorkerGateway
-EditableImage:WritePixelsBuffer(Vector2(0, BandStartY), Vector2(Width, BandHeight), BandPixelSlice)
+   │  task.synchronize() → TargetEditableImage:WritePixelsBuffer(...) directly in worker (0 pixel cross-VM copy)
+   ▼  "Return Render Calculations" (scalar timings only) → Renderer (handleBandReturned)
 ```
 
-### Pass 1 — Geometry Staging (`"Stage Entities"`)
-1. `RenderWorkerGateway.DispatchStageChunks` slices the front-to-back sorted `RenderECSStorage` arrays (`Pos`, `Size`, `Dir`, `Vis`, `Prop`) across `ActorCount` workers (`30% / 35% / 35%` split for 3 workers via `ComputeStageChunkCounts`).
-2. Each worker calls `RenderEntityStageHelper.StageEntitySlice`:
-   - Extracts `FLAG_IS_VISIBLE` (bit 2), `TextureId` (bits 5–12), and `ShapeId` (bits 13–15) from `PropReg`.
-   - Uses an 8-corner OBB fast path for `Cube` (`ShapeId == 0`) or `RenderMath.TransformShapeCameraVertices` + `ClipAndProjectFace` for other shapes / frustum-clipping cases.
-   - Emits projected screen-space triangles into **Untextured (`32B`)** or **Textured (`64B`)** streams, dividing vertex `InvZ` (and `U, V`) by signed triangle `Area` (`SZ = InvZ / Area`) so edge functions directly interpolate depth and UVs.
-   - Accumulates per-row scanline cost deltas into `RowWorkDiff` (`HalfSpan + 28` for untextured, `HalfSpan * 2 + 20` for textured).
+### Pass 1 — Geometry Staging (Single-Pass Default / Parallel Fallback)
+1. When `EntityCount <= ParallelStageEntityThreshold` (default `2000`), `Renderer:DrawFrame()` stages directly in the Controller VM via `RenderEntityStageHelper.StageEntitiesDual`, avoiding cross-VM Pass-1 buffer copies and the Pass-1 Actor barrier. Above the threshold, `RenderWorkerGateway.DispatchStageChunks` fans out across `ActorCount` workers (`ComputeStageChunkCounts`).
+2. `StageEntitySlice` extracts `FLAG_IS_VISIBLE` (bit 2), `TextureId` (bits 5–12), and `ShapeId` (bits 13–15) from `PropReg`, projects via the 8-corner Cube fast path or `TransformShapeCameraVertices` + `ClipAndProjectFace`, emits `32B` untextured / `64B` textured triangles (`SZ = InvZ / Area`), and records per-row scanline cost deltas into `RowWorkDiff`.
 
-### Pass 2 — Band Partitioning & Tile Rasterization (`"Execute Rendering"`)
-1. Once all stage chunks return, `Renderer` merges `RowWorkDiff` buffers and calls `WorkerPartitionHelper.PartitionWorkerBands` to assign contiguous scanline bands `[BandStartY .. BandEndY]` to workers.
-2. `WorkerPartitionHelper.ScatterDualChunksToWorkers` copies each chunk's triangles (preserving chunk front-to-back order) into per-worker slices, coalescing contiguous untextured runs.
-3. Each worker runs `TileRasterizerMath.RasterizeBandDual`:
-   - Bins untextured and textured triangles into a `32×32` tile linked list (`TileHead`, `TileTail`, `BinTriRef`, `BinNext`, with `0x80000000` flagging textured entries).
-   - For each non-empty `32×32` tile, tracks conservative `TileMinZ` / `TileMaxZ` to skip occluded triangles (`TriTileMaxZ <= TileMinZ`) and hoist `SkipZTest` / `SkipZWrite` / `FullCover` flags outside pixel loops.
-   - Copies the finished `32×32` `TilePixelBuf` into `BandPixelBuf`, which the Controller uploads straight to `EditableImage:WritePixelsBuffer`.
+### Pass 2 — Band Partitioning, Tile Rasterization & Direct Worker Upload (`"Execute Rendering"`)
+1. `WorkerPartitionHelper.PartitionWorkerBands` assigns contiguous scanline bands `[BandStartY .. BandEndY]` across `ActorCount` workers, and `ScatterDualChunksToWorkers` scatters front-to-back dual-stream slices into per-worker buffers.
+2. Each worker runs `TileRasterizerMath.RasterizeBandDual` in parallel (`32×32` tile linked lists, conservative Tile Hi-Z, hoisted pre-shaded spans).
+3. After rasterizing its disjoint band into `CachedBandSlice`, each worker synchronizes briefly (`task.synchronize()`), calls `TargetEditableImage:WritePixelsBuffer` directly from its own buffer (eliminating the `~4 MB/frame` cross-VM pixel `SendMessage` copy), desynchronizes, and sends only compact scalar completion timings back to `Renderer`.
 
 ---
 
@@ -121,9 +114,10 @@ Hot-path pipelines pass pre-allocated, reusable typed contexts (`CameraFrame`, `
 
 ### 5. Zero-Overhead Tunable Configuration (`src/shared/Configs/RenderConfig.luau`)
 All tunable capacities and heuristics are centralized in `RenderConfig.luau` (re-exported via `SystemsConfigs`) and cached once at module load into `const SCREAMING_SNAKE_CASE` bindings so hot loops incur zero runtime lookup overhead:
-- **Viewport & Recovery:** `RenderWidth`, `RenderHeight`, `UpscaleHysteresisPixels`, `FrameInFlightTimeout`.
-- **Staging & Clip Buffers:** `ActorCount`, `MaxWorkerSlots`, `WorkerBufferMultiplier`, `MinRenderStagedCapacity`, `MinWorkerStagedTriangles`, `StagedTriangleCapacity`, `WorkerStagedTriangleCapacity`, `MaxClipPolygonVertices`, `ClipScratchBufferBytes`, `MaxShapeVertices`.
+- **Viewport & Recovery:** `RenderWidth`, `RenderHeight`, `RenderTotalPixels`, `RendererScreenGuiName`, `RendererImageLabelName`, `UpscaleHysteresisPixels`, `FrameInFlightTimeout`.
+- **Staging & Clip Buffers:** `ActorCount`, `MaxWorkerSlots`, `WorkerBufferMultiplier`, `RenderBufferLayoutSize`, `UntexturedBufferLayoutSize`, `MinRenderStagedCapacity`, `MinWorkerStagedTriangles`, `StagedTriangleCapacity`, `WorkerStagedTriangleCapacity`, `MaxClipPolygonVertices`, `ClipScratchBufferBytes`, `MaxShapeVertices`.
 - **Tile & Span Rasterizer:** `RasterTileSize`, `MaxTileBinEntries`, `SpanFarSubdivisionPixels`, `SpanNearSubdivisionPixels`, `SpanPerspectiveSlopeThreshold`.
-- **Band & Stage Heuristics:** `StageWeightedMinEntities`, `StageFirstWorkerShare`, `UntexturedRowSpanWeight`, `UntexturedRowBaseCost`, `TexturedRowSpanWeight`, `TexturedRowBaseCost`, `EmptyRowWorkDivisor`, `AdaptiveBandGain`, `AdaptiveBandErrorClamp`, `AdaptiveBandMinWeight`, `AdaptiveBandMaxWeight`.
+- **Band & Stage Heuristics:** `StageWeightedMinEntities`, `StageFirstWorkerShare`, `ParallelStageEntityThreshold`, `UntexturedRowSpanWeight`, `UntexturedRowBaseCost`, `TexturedRowSpanWeight`, `TexturedRowBaseCost`, `EmptyRowWorkDivisor`, `AdaptiveBandGain`, `AdaptiveBandErrorClamp`, `AdaptiveBandMinWeight`, `AdaptiveBandMaxWeight`.
 - **Textures & Shape Meshes:** `TextureSize`, `TextureStudsPerTile`, `MaxTextureTileRepeat`, `MaxTextureRegistryId`, `ShadedTextureCacheSlots`, `ShadedTextureSlotBytes`, `TextureSyncBroadcastFrames`, `SphereLatitudeRings`, `SphereLongitudeSegments`, `CylinderSegments`.
-- **Culling, Cleaner & Render BVH:** `CullingReferenceFOV`, `ObserverHeartbeatInterval`, `ObserverMinPositionDeltaSq`, `ObserverMinLookDeltaSq`, `ObserverMinFovDelta`, `CleanerTickInterval`, `CleanerPlayerMoveThreshold`, `CleanerDefaultMeanPartSize`, `CleanerSortStackDepth`, `CleanerInsertionSortThreshold`, `SubdividePlaneTriggerMultiplier`, `SubdividePlaneMaxAxisSplits`, `SubdivideCubeTriggerMultiplier`, `SubdivideCubeMaxAxisSplits`, `SubdivideAxisMinMultiplier`, `RenderBVHNodeMultiplier`, `RenderBVHDynamicDemoteBudget`.
+- **Lighting, Clipping & Culling:** `ClearColorR`, `ClearColorG`, `ClearColorB`, `SunDirection`, `AmbientLight`, `MinTriangleArea`, `RenderNearClip`, `RenderFarClip`, `GuardBandScale`, `CullingReferenceFOV`, `CullingPaddingAmount`, `CullingBaseTanY`, `CullingBaseBackPadding`, `CullingRadiusPaddingFactor`, `CullingNearClip`, `CullingFarClip`, `OccluderInscribedRadiusFactor`, `OccluderMinProjectedRadius`, `ObserverHeartbeatInterval`, `ObserverMinPositionDeltaSq`, `ObserverMinLookDeltaSq`, `ObserverMinFovDelta`.
+- **Cleaner & Render BVH:** `CleanerTickInterval`, `CleanerPlayerMoveThreshold`, `CleanerDefaultMeanPartSize`, `CleanerSortStackDepth`, `CleanerInsertionSortThreshold`, `SubdividePlaneTriggerMultiplier`, `SubdividePlaneMaxAxisSplits`, `SubdivideCubeTriggerMultiplier`, `SubdivideCubeMaxAxisSplits`, `SubdivideAxisMinMultiplier`, `RenderBVHNodeMultiplier`, `RenderBVHDynamicDemoteBudget`.

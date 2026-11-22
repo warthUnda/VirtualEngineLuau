@@ -39,6 +39,7 @@ local TextureWidth = TEXTURE_SIZE :: number
 local TextureHeight = TEXTURE_SIZE :: number
 local CachedDiffBytes = 0 :: number
 local CachedBandBytes = 0 :: number
+local TargetEditableImage: EditableImage? = nil
 
 -- Buffers
 const EmptyPayload = buffer.create(0) :: buffer
@@ -105,6 +106,13 @@ task.desynchronize()
 -- ============================================================================
 
 SelfActor:BindToMessageParallel(
+	"Set Target Image",
+	function(NewImage: EditableImage?)
+		TargetEditableImage = NewImage
+	end
+)
+
+SelfActor:BindToMessageParallel(
 	"Set Texture Table",
 	function(NewTextureBuffers: { [number]: buffer }, NewWidth: number, NewHeight: number)
 		TextureBuffers = NewTextureBuffers
@@ -137,7 +145,8 @@ SelfActor:BindToMessageParallel(
 		SliceCtx.VisBuf = VisSlice
 		SliceCtx.PropBuf = PropSlice
 
-		const UntexCount, TexCount = RenderEntityStageHelper.StageEntitySlice(SliceCtx, Cam, ScratchCtx, StageOutCtx)
+		const UntexCount: number, TexCount: number =
+			RenderEntityStageHelper.StageEntitySlice(SliceCtx, Cam, ScratchCtx, StageOutCtx)
 
 		local UntexTrisOut = EmptyPayload :: buffer
 		local UntexBoundsOut = EmptyPayload :: buffer
@@ -222,10 +231,25 @@ SelfActor:BindToMessageParallel(
 		BandInputCtx.BandStartY = BandStartY
 		BandInputCtx.BandEndY = BandEndY
 		TileRasterizerMath.RasterizeBandDual(BandInputCtx)
+		const WorkerCompute = os.clock() - WorkerStart :: number
+
+		const ActiveImg = TargetEditableImage
+		if ActiveImg ~= nil then
+			task.synchronize()
+			const UploadStart = os.clock() :: number
+			ActiveImg:WritePixelsBuffer(Vector2.new(0, BandStartY), Vector2.new(ActiveWidth, BandHeight), CachedBandSlice)
+			const UploadElapsed = os.clock() - UploadStart :: number
+			task.desynchronize()
+			ControllerActor:SendMessage(
+				"Return Render Calculations",
+				EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, UploadElapsed
+			)
+			return
+		end
 
 		ControllerActor:SendMessage(
 			"Return Render Calculations",
-			CachedBandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, os.clock() - WorkerStart
+			CachedBandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, 0
 		)
 	end
 )

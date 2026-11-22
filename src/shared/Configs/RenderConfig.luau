@@ -104,13 +104,16 @@ RenderConfig.StageWeightedMinEntities = 9 :: number
 RenderConfig.StageFirstWorkerShare = 0.30 :: number
 -- Fraction of front-most sorted entities assigned to Worker 1 during 3-worker Pass-1 staging.
 
+RenderConfig.ParallelStageEntityThreshold = 2000 :: number
+-- Minimum visible entity count before Pass-1 geometry staging fans out across worker Actors (below this, Controller stages in a single pass with zero cross-VM Pass-1 copies).
+
 RenderConfig.UntexturedRowSpanWeight = 1 :: number
 -- Multiplier applied to triangle HalfSpan when estimating per-row untextured rasterization cost.
 
 RenderConfig.UntexturedRowBaseCost = 28 :: number
 -- Fixed per-row scanline setup cost added when estimating untextured triangle row work.
 
-RenderConfig.TexturedRowSpanWeight = 2.5 :: number
+RenderConfig.TexturedRowSpanWeight = 2 :: number
 -- Multiplier applied to triangle HalfSpan when estimating per-row textured rasterization cost.
 
 RenderConfig.TexturedRowBaseCost = 20 :: number

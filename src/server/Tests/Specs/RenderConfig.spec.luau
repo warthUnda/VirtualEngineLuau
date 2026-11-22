@@ -32,6 +32,7 @@ return function()
 	const ECSMain = require(SharedFolder:WaitForChild("ECSMain"))
 	const VerticeFile = require(RenderRoot:WaitForChild("Core"):WaitForChild("VerticeFile"))
 	const Renderer = require(RenderRoot)
+	const RenderWorkerGateway = require(RenderRoot:WaitForChild("Controller"):WaitForChild("RenderWorkerGateway"))
 	const WorkerPartitionHelper = require(RenderRoot:WaitForChild("Controller"):WaitForChild("WorkerPartitionHelper"))
 	const CleanerHelper = require(RenderRoot:WaitForChild("Scene"):WaitForChild("CleanerHelper"))
 	const RenderBVHHelper = require(RenderRoot:WaitForChild("Scene"):WaitForChild("RenderBVHHelper"))
@@ -63,6 +64,7 @@ return function()
 				"SpanPerspectiveSlopeThreshold",
 				"StageWeightedMinEntities",
 				"StageFirstWorkerShare",
+				"ParallelStageEntityThreshold",
 				"UntexturedRowSpanWeight",
 				"UntexturedRowBaseCost",
 				"TexturedRowSpanWeight",
@@ -148,6 +150,7 @@ return function()
 			})
 			expect(RendererObj.StagedTriangleCapacity).to.equal(RenderConfig.StagedTriangleCapacity)
 			expect(buffer.len(RendererObj.StageScratch.ClipBufferA)).to.equal(RenderConfig.ClipScratchBufferBytes)
+			expect(type(RenderWorkerGateway.BroadcastTargetImage)).to.equal("function")
 			RendererObj:Destroy()
 		end)
 	end)

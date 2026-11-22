@@ -47,6 +47,7 @@ const UPSCALE_HYSTERESIS_PIXELS = SystemsConfigs.UpscaleHysteresisPixels :: numb
 const TEXTURE_SYNC_BROADCAST_FRAMES = SystemsConfigs.TextureSyncBroadcastFrames :: number
 const STAGED_TRIANGLE_CAPACITY = SystemsConfigs.StagedTriangleCapacity :: number
 const CLIP_SCRATCH_BYTES = SystemsConfigs.ClipScratchBufferBytes :: number
+const PARALLEL_STAGE_THRESHOLD = SystemsConfigs.ParallelStageEntityThreshold :: number
 
 export type RenderOptions = {
 	Width: number?,
@@ -90,6 +91,7 @@ export type RenderObject = {
 	MaxStageCpuTime: number,
 	MaxWorkerCpuTime: number,
 	UploadCpuTime: number,
+	PendingImageSyncFrames: number,
 	PendingTextureSyncFrames: number,
 	LastTextureVersion: number,
 	LoadedTextureBuffers: { [number]: buffer }?,
@@ -150,7 +152,7 @@ local function syncAdaptiveResolution(self: RenderObject)
 	end
 	const CeilingWidth = math.min(self.BaseWidth, DEFAULT_WIDTH) :: number
 	const CeilingHeight = math.min(self.BaseHeight, DEFAULT_HEIGHT) :: number
-	const TargetWidth, TargetHeight = RenderingRep.Interpret(CeilingWidth, CeilingHeight)
+	const TargetWidth: number, TargetHeight: number = RenderingRep.Interpret(CeilingWidth, CeilingHeight)
 	if TargetWidth == self.Width and TargetHeight == self.Height then
 		return
 	end
@@ -199,7 +201,7 @@ local function handleStageChunkReturned(
 	const DispatchStart = os.clock() :: number
 	const WorkerActors = self.WorkerActors
 	const WorkerCount = #WorkerActors
-	const BandStarts, BandEnds = self.BandStarts, self.BandEnds
+	const BandStarts: { number }, BandEnds: { number } = self.BandStarts, self.BandEnds
 
 	WorkerPartitionHelper.PartitionWorkerBands(
 		MasterDiff, self.CumulativeWork, self.RowToWorker, ActiveHeight, WorkerCount, BandStarts, BandEnds, self.WorkerBandWeights
@@ -231,10 +233,11 @@ local function handleBandReturned(
 		self.MaxWorkerCpuTime = WorkerCpuTime
 	end
 	if BandStartY ~= nil then
-		const Starts, Ends, RasterTimes = self.BandStarts, self.BandEnds, self.WorkerRasterCpuTimes
-		for w = 1, self.ExpectedWorkers do
-			if Starts[w] == BandStartY and Ends[w] == BandEndY then
-				RasterTimes[w] = WorkerCpuTime
+		const Starts: { number }, Ends: { number }, RasterTimes: { number } =
+			self.BandStarts, self.BandEnds, self.WorkerRasterCpuTimes
+		for WorkerIdx = 1, self.ExpectedWorkers do
+			if Starts[WorkerIdx] == BandStartY and Ends[WorkerIdx] == BandEndY then
+				RasterTimes[WorkerIdx] = WorkerCpuTime
 				break
 			end
 		end
@@ -352,6 +355,7 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 		MaxStageCpuTime = 0,
 		MaxWorkerCpuTime = 0,
 		UploadCpuTime = 0,
+		PendingImageSyncFrames = 0,
 		PendingTextureSyncFrames = 0,
 		LastTextureVersion = -1,
 		LoadedTextureBuffers = nil :: { [number]: buffer }?,
@@ -427,7 +431,7 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 	end
 
 	const ShouldBindWorkers = (BindWorkers ~= false) :: boolean
-	const ScreenGui, ImageLabel, EditableImg =
+	const ScreenGui: ScreenGui, ImageLabel: ImageLabel, EditableImg: EditableImage =
 		RenderWorkerGateway.CreateDisplayGui(TargetParent, self.Width, self.Height, self.GuiName)
 	self.ScreenGui = ScreenGui
 	self.ImageLabel = ImageLabel
@@ -464,6 +468,7 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 
 	self.LastTextureVersion = TextureTable.GetVersion()
 	self.LoadedTextureBuffers = TextureTable.GetAllCachedBuffers()
+	self.PendingImageSyncFrames = TEXTURE_SYNC_BROADCAST_FRAMES
 	self.PendingTextureSyncFrames = TEXTURE_SYNC_BROADCAST_FRAMES
 	self.Initialized = true
 end
@@ -488,7 +493,7 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 
 	const Storage = self.Storage
 	const BoundCamera = self.Camera
-	const Width, Height = self.Width, self.Height
+	const Width: number, Height: number = self.Width, self.Height
 	RenderEntityStageHelper.SyncCameraCache(self, BoundCamera.CameraCFrame, BoundCamera.CameraFOV, Width, Height)
 
 	const WorkerActors = self.WorkerActors
@@ -513,6 +518,10 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 		self.LoadedTextureBuffers = TextureTable.GetAllCachedBuffers()
 		self.PendingTextureSyncFrames = TEXTURE_SYNC_BROADCAST_FRAMES
 	end
+	if self.PendingImageSyncFrames > 0 and self.EditableImage then
+		self.PendingImageSyncFrames -= 1
+		RenderWorkerGateway.BroadcastTargetImage(WorkerActors, self.EditableImage)
+	end
 	if self.PendingTextureSyncFrames > 0 and self.LoadedTextureBuffers then
 		self.PendingTextureSyncFrames -= 1
 		RenderWorkerGateway.BroadcastTextures(WorkerActors, self.LoadedTextureBuffers)
@@ -520,7 +529,7 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 
 	if ExpectedWorkers == 0 then
 		buffer.fill(self.RowWorkDiff, 0, 0, (Height + 1) * 4)
-		const UCount, TCount = RenderEntityStageHelper.StageEntitiesDual(
+		const UCount: number, TCount: number = RenderEntityStageHelper.StageEntitiesDual(
 			Storage, self.CameraFrame, self.StageScratch, self.StageOutput
 		)
 		self.LastStagedTriangleCount = UCount + TCount
@@ -549,6 +558,42 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 	end
 
 	buffer.fill(self.RowWorkDiff, 0, 0, (Height + 1) * 4)
+	if EntityCount <= PARALLEL_STAGE_THRESHOLD then
+		const StageStart = os.clock() :: number
+		const UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitiesDual(
+			Storage, self.CameraFrame, self.StageScratch, self.StageOutput
+		)
+		self.MaxStageCpuTime = os.clock() - StageStart
+		self.LastStagedTriangleCount = UntexCount + TexCount
+		self.ExpectedStageChunks = 1
+		self.ChunkUntexTris[1] = self.StageOutput.UntexTris
+		self.ChunkUntexBounds[1] = self.StageOutput.UntexBounds
+		self.ChunkUntexCounts[1] = UntexCount
+		self.ChunkTexTris[1] = self.StageOutput.TexTris
+		self.ChunkTexBounds[1] = self.StageOutput.TexBounds
+		self.ChunkTexCounts[1] = TexCount
+
+		const DispatchStart = os.clock() :: number
+		const BandStarts: { number }, BandEnds: { number } = self.BandStarts, self.BandEnds
+		WorkerPartitionHelper.PartitionWorkerBands(
+			self.RowWorkDiff, self.CumulativeWork, self.RowToWorker, Height, ExpectedWorkers, BandStarts, BandEnds, self.WorkerBandWeights
+		)
+		const ScatterReq = self.ScatterReq
+		ScatterReq.ChunkCount = 1
+		ScatterReq.ActiveHeight = Height
+		ScatterReq.WorkerCount = ExpectedWorkers
+		WorkerPartitionHelper.ScatterDualChunksToWorkers(ScatterReq)
+		RenderWorkerGateway.DispatchTileBands(
+			WorkerActors,
+			self.WorkerUntexSlices, self.WorkerUntexBytes,
+			self.WorkerTexSlices, self.WorkerTexBytes,
+			BandStarts, BandEnds, FrameId, Width, Height
+		)
+		self.FrameInFlight = true
+		self.LastGatherCpuTime = os.clock() - DispatchStart
+		return true
+	end
+
 	const DispatchedChunks = RenderWorkerGateway.DispatchStageChunks(
 		WorkerActors, Storage, EntityCount, self.CameraFrame, FrameId
 	) :: number
@@ -565,6 +610,9 @@ end
 function Renderer.Destroy(self: RenderObject)
 	self.Initialized = false
 	self.FrameInFlight = false
+	if #self.WorkerActors > 0 then
+		RenderWorkerGateway.BroadcastTargetImage(self.WorkerActors, nil)
+	end
 	if self.ScreenGui then
 		self.ScreenGui:Destroy()
 		self.ScreenGui = nil

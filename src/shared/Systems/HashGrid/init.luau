@@ -224,12 +224,4 @@ function HashGrid:ReadVoxelAtWorldPosition(WorldPosition: Vector3): number
 	return buffer.readu32(Entry.Bitfield, ByteOffset)
 end
 
--- Re-export stateless bitfield helpers on HashGrid for convenient direct access
-HashGrid.PackVoxelData = HashGridVoxelizer.PackVoxelData
-HashGrid.PackBitfield = HashGridVoxelizer.PackBitfield
-HashGrid.ReadEcsId = HashGridVoxelizer.ReadEcsId
-HashGrid.ReadVoxelData = HashGridVoxelizer.ReadVoxelData
-HashGrid.UnpackVoxelData = HashGridVoxelizer.UnpackVoxelData
-HashGrid.GetVoxelByteOffset = HashGridVoxelizer.GetVoxelByteOffset
-
 return HashGrid

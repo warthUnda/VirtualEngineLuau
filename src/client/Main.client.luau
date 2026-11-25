@@ -24,6 +24,10 @@ local VerticeFile = require(SystemsFolder:WaitForChild("Render"):WaitForChild("C
 local HealthBar = require(ClientGameplayFolder:WaitForChild("UI"):WaitForChild("HealthBar"))
 local Sun = require(script.Parent.Sun) -- NEW
 local HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
+local Box = require(SystemsFolder:WaitForChild("Box"))
+
+local CAMERA_QUERY_DISTANCE = 10
+local CAMERA_QUERY_SIZE = Vector3.new(10, 10, 10)
 local function BuildBvhFromStorage(): BVH.Node?
 	local Storage = EcsStorage.GetStorage()
 	local EntityCount = EcsStorage.GetEntityCount()
@@ -110,6 +114,7 @@ PlayerInstance:Initialize()
 -- Combat first, it connects its listener and then asks the server for everyones health
 Combat.Initialize()
 HealthBar.Initialize()
+HashGridService:Rebuild(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 
 RunService.RenderStepped:Connect(function(dt: number)
 	EcsStorage.UpdateMovingParts()
@@ -126,12 +131,18 @@ RunService.RenderStepped:Connect(function(dt: number)
 	CameraService:Step()
 	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 
+	local CameraCFrame = CameraStore.GetCameraTable().CameraCFrame
+	local QueryPosition = CameraCFrame.Position + CameraCFrame.LookVector * CAMERA_QUERY_DISTANCE
+
+	local boundsids = Box.GetPartsInBounds(QueryPosition, 20, HashGridService)
+	for i = 1, #boundsids do
+		local numba = boundsids[i]
+		print(numba)
+	end
+
 	if BvhRoot then
-		local CameraCFrame = CameraStore.GetCameraTable().CameraCFrame
 		local Hit = BVH.raycast(BvhRoot, CameraCFrame.Position, CameraCFrame.LookVector)
 		if Hit then
-			print("hi")
-			HashGridService:Rebuild(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 		end
 	end
 end)

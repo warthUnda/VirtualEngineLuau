@@ -10,6 +10,7 @@ local ClientGameplayFolder = ClientFolder.Parent:WaitForChild("ClientGameplay")
 local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 local SystemsFolder = SharedFolder:WaitForChild("Systems")
 
+local Bvh = require(ReplicatedStorage.Shared.Systems.Bvh)
 local EcsStorage = require(ClientFolder.EcsStorage)
 local Player = require(SystemsFolder:WaitForChild("Player"))
 local CameraService = require(SystemsFolder:WaitForChild("Camera"):WaitForChild("CameraService"))
@@ -22,7 +23,7 @@ local SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"))
 local VerticeFile = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("VerticeFile"))
 local HealthBar = require(ClientGameplayFolder:WaitForChild("UI"):WaitForChild("HealthBar"))
 local Sun = require(script.Parent.Sun) -- NEW
-
+local HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
 local function BuildBvhFromStorage(): BVH.Node?
 	local Storage = EcsStorage.GetStorage()
 	local EntityCount = EcsStorage.GetEntityCount()
@@ -101,6 +102,8 @@ local RendererInstance = Renderer.New({
 RendererInstance:Init()
 Sun.Initialize() -- NEW
 
+local HashGridService = HashGrid.new(EcsStorage.GetStorage())
+
 local PlayerInstance = Player.new()
 PlayerInstance:Initialize()
 
@@ -128,6 +131,7 @@ RunService.RenderStepped:Connect(function(dt: number)
 		local Hit = BVH.raycast(BvhRoot, CameraCFrame.Position, CameraCFrame.LookVector)
 		if Hit then
 			print("hi")
+			HashGridService:Rebuild(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 		end
 	end
 end)

@@ -18,6 +18,8 @@ HashGridConfigs.VoxelsPerSlice = (HashGridConfigs.VoxelsPerAxis * HashGridConfig
 HashGridConfigs.VoxelsPerBox = (HashGridConfigs.VoxelsPerSlice * HashGridConfigs.VoxelsPerAxis) :: number
 HashGridConfigs.VoxelStride = 4 :: number -- 1 u32 (4 bytes) per voxel slot
 HashGridConfigs.BoxBufferByteSize = (HashGridConfigs.VoxelsPerBox * HashGridConfigs.VoxelStride) :: number
+HashGridConfigs.MaxBoxes = 512 :: number -- max active chunks in flat buffer storage
+HashGridConfigs.HashCapacity = 1024 :: number -- power-of-2 open-addressing slot count (>= 2x MaxBoxes)
 
 -- Bitfield Layout (one u32 per voxel) --
 -- bits 0..15  : ECS EntityId (0 = empty, 1..65535 = occupying entity)

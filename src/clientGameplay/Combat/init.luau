@@ -5,7 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
-local CameraStore = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
+local CameraStore = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
 local DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
 local Packets = require(SharedGameplay:WaitForChild("Network"):WaitForChild("Packets"))
 local GoodSignal = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("GoodSignal"))

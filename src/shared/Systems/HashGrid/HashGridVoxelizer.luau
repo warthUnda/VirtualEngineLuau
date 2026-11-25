@@ -4,10 +4,8 @@
 
 --[=[
 	@class HashGridVoxelizer
-	Stateless bitfield codec and algebraic Oriented Bounding Box (OBB) voxelizer.
-	Tests each world-grid voxel against an entity's Position, Size, and Rotation basis
-	using the Separating Axis / local-slab inequalities and writes packed u32 bitfields
-	(bits 0..15 = ECS EntityId, bits 16..31 = VoxelData).
+	Stateless bitfield codec, open-addressing buffer hash-table probe, and chunk-first
+	Oriented Bounding Box (OBB) voxelizer with an axis-aligned fast path.
 ]=]
 
 -- Services --
@@ -25,6 +23,16 @@ local HALF_VOXEL_SIZE = VOXEL_SIZE * 0.5
 local VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
 local VOXELS_PER_SLICE = HashGridConfigs.VoxelsPerSlice
 local VOXEL_STRIDE = HashGridConfigs.VoxelStride
+local BOX_BUFFER_BYTE_SIZE = HashGridConfigs.BoxBufferByteSize
+local MAX_BOXES = HashGridConfigs.MaxBoxes
+local HASH_CAPACITY = HashGridConfigs.HashCapacity
+local HASH_MASK = HASH_CAPACITY - 1
+
+-- Packed spatial hash constants (signed 17-bit chunk coords per axis = 51 bits <= 53-bit f64 exact int)
+local COORD_BIAS = 65536 -- 2^16
+local AXIS_STRIDE = 131072 -- 2^17
+local AXIS_STRIDE_SQ = AXIS_STRIDE * AXIS_STRIDE
+local COORD_HASH_MASK = 0x1FFFF
 
 local ECS_ID_BIT_OFFSET = HashGridConfigs.EcsIdBitOffset
 local ECS_ID_BIT_COUNT = HashGridConfigs.EcsIdBitCount
@@ -44,20 +52,24 @@ local DIRECTION_STRIDE = EcsConfigs.DirectionStride
 local SIZE_STRIDE = EcsConfigs.SizeStride
 local EPSILON = HashGridConfigs.Epsilon
 
-export type BoxEntry = {
-	GridX: number,
-	GridY: number,
-	GridZ: number,
-	Min: Vector3,
-	Max: Vector3,
-	Bitfield: buffer,
-	OccupiedCount: number,
-}
-
-export type AcquireBoxFn = (GridX: number, GridY: number, GridZ: number) -> BoxEntry
+-- Variables --
+local HasWarnedMaxBoxes = false
 
 -- Tables --
 local HashGridVoxelizer = {}
+
+-- Local Functions --
+local function ComputeGridKey(GridX: number, GridY: number, GridZ: number): number
+	return (GridX + COORD_BIAS) + (GridY + COORD_BIAS) * AXIS_STRIDE + (GridZ + COORD_BIAS) * AXIS_STRIDE_SQ
+end
+
+local function HashSlotIndex(GridX: number, GridY: number, GridZ: number): number
+	local MaskedX = bit32.band(GridX, COORD_HASH_MASK)
+	local MaskedY = bit32.band(GridY, COORD_HASH_MASK)
+	local MaskedZ = bit32.band(GridZ, COORD_HASH_MASK)
+	local Mixed = bit32.bxor(MaskedX * 73856093, MaskedY * 19349663, MaskedZ * 83492791)
+	return bit32.band(Mixed, HASH_MASK)
+end
 
 -- Functions --
 
@@ -125,7 +137,7 @@ function HashGridVoxelizer.UnpackVoxelData(Bitfield: number): (boolean, number, 
 end
 
 --[=[
-	Computes the 0-based byte offset of a local voxel (LocalX, LocalY, LocalZ) inside a Box Bitfield buffer.
+	Computes the 0-based byte offset of a local voxel (LocalX, LocalY, LocalZ) inside a chunk slice.
 	@param LocalX number
 	@param LocalY number
 	@param LocalZ number
@@ -136,28 +148,119 @@ function HashGridVoxelizer.GetVoxelByteOffset(LocalX: number, LocalY: number, Lo
 end
 
 -- ============================================================================
--- 2. ALGEBRAIC OBB SPACE VOXELIZATION
+-- 2. OPEN-ADDRESSING BUFFER HASH TABLE LOOKUP & ALLOCATION
 -- ============================================================================
 
 --[=[
-	Voxelizes a single oriented ECS entity into overlapping world-grid Box chunks.
-	Evaluates the algebraic OBB-vs-voxel separating slab inequalities from the entity's
-	Position, Size, and orthonormal Direction basis (Right, Up, Look), filling every
-	intersected voxel's u32 bitfield with EntityId (bits 0..15) and VoxelData (bits 16..31).
+	Looks up a 1-based chunk index in the open-addressing HashSlots buffer (0 if absent).
+	@param HashSlots buffer
+	@param BoxKeys buffer
+	@param GridX number
+	@param GridY number
+	@param GridZ number
+	@return number -- 1-based BoxIndex, or 0 when not present
+]=]
+function HashGridVoxelizer.FindBoxIndex(
+	HashSlots: buffer,
+	BoxKeys: buffer,
+	GridX: number,
+	GridY: number,
+	GridZ: number
+): number
+	local TargetKey = ComputeGridKey(GridX, GridY, GridZ)
+	local Slot = HashSlotIndex(GridX, GridY, GridZ)
+
+	for _ = 1, HASH_CAPACITY do
+		local BoxIndex = buffer.readu32(HashSlots, Slot * 4)
+		if BoxIndex == 0 then
+			return 0
+		end
+		if buffer.readf64(BoxKeys, (BoxIndex - 1) * 8) == TargetKey then
+			return BoxIndex
+		end
+		Slot = bit32.band(Slot + 1, HASH_MASK)
+	end
+
+	return 0
+end
+
+--[=[
+	Finds or allocates a 1-based chunk index in the open-addressing HashSlots buffer.
+	@param HashSlots buffer
+	@param BoxKeys buffer
+	@param BoxCount number
+	@param GridX number
+	@param GridY number
+	@param GridZ number
+	@return (number, number) -- (BoxIndex or 0 if full, updated BoxCount)
+]=]
+function HashGridVoxelizer.AcquireBoxIndex(
+	HashSlots: buffer,
+	BoxKeys: buffer,
+	BoxCount: number,
+	GridX: number,
+	GridY: number,
+	GridZ: number
+): (number, number)
+	local TargetKey = ComputeGridKey(GridX, GridY, GridZ)
+	local Slot = HashSlotIndex(GridX, GridY, GridZ)
+
+	for _ = 1, HASH_CAPACITY do
+		local SlotOffset = Slot * 4
+		local ExistingIndex = buffer.readu32(HashSlots, SlotOffset)
+		if ExistingIndex == 0 then
+			if BoxCount >= MAX_BOXES then
+				if not HasWarnedMaxBoxes then
+					HasWarnedMaxBoxes = true
+					warn("[HashGrid] Maximum chunk capacity reached (" .. tostring(MAX_BOXES) .. "); dropping excess chunks.")
+				end
+				return 0, BoxCount
+			end
+			local NewIndex = BoxCount + 1
+			buffer.writeu32(HashSlots, SlotOffset, NewIndex)
+			buffer.writef64(BoxKeys, (NewIndex - 1) * 8, TargetKey)
+			return NewIndex, NewIndex
+		end
+
+		if buffer.readf64(BoxKeys, (ExistingIndex - 1) * 8) == TargetKey then
+			return ExistingIndex, BoxCount
+		end
+
+		Slot = bit32.band(Slot + 1, HASH_MASK)
+	end
+
+	return 0, BoxCount
+end
+
+-- ============================================================================
+-- 3. CHUNK-FIRST ALGEBRAIC OBB & AXIS-ALIGNED VOXELIZATION
+-- ============================================================================
+
+--[=[
+	Voxelizes a single ECS entity into flat HashGrid buffers using chunk-first iteration
+	(at most 1 hash probe per chunk) and an axis-aligned fast path that skips all per-voxel
+	SAT dot/cross checks when the entity's basis aligns with the world axes.
 
 	@param EntityId number
 	@param PositionBuffer buffer
 	@param SizeBuffer buffer
 	@param DirectionBuffer buffer
-	@param AcquireBox AcquireBoxFn
+	@param HashSlots buffer
+	@param BoxKeys buffer
+	@param VoxelBuffer buffer
+	@param BoxCount number
+	@return number -- Updated BoxCount
 ]=]
 function HashGridVoxelizer.VoxelizeEntity(
 	EntityId: number,
 	PositionBuffer: buffer,
 	SizeBuffer: buffer,
 	DirectionBuffer: buffer,
-	AcquireBox: AcquireBoxFn
-)
+	HashSlots: buffer,
+	BoxKeys: buffer,
+	VoxelBuffer: buffer,
+	BoxCount: number
+): number
 	local ZeroBasedIndex = EntityId - 1
 	local SizeOffset = ZeroBasedIndex * SIZE_STRIDE
 
@@ -165,7 +268,7 @@ function HashGridVoxelizer.VoxelizeEntity(
 	local SizeY = buffer.readf32(SizeBuffer, SizeOffset + 4)
 	local SizeZ = buffer.readf32(SizeBuffer, SizeOffset + 8)
 	if SizeX <= 0 or SizeY <= 0 or SizeZ <= 0 then
-		return
+		return BoxCount
 	end
 
 	local HalfX = SizeX * 0.5
@@ -200,7 +303,7 @@ function HashGridVoxelizer.VoxelizeEntity(
 	local AbsUx, AbsUy, AbsUz = math.abs(UpX), math.abs(UpY), math.abs(UpZ)
 	local AbsLx, AbsLy, AbsLz = math.abs(LookX), math.abs(LookY), math.abs(LookZ)
 
-	-- World-space AABB half-reach of the rotated box
+	-- World-space AABB half-reach of the box
 	local ReachX = AbsRx * HalfX + AbsUx * HalfY + AbsLx * HalfZ
 	local ReachY = AbsRy * HalfX + AbsUy * HalfY + AbsLy * HalfZ
 	local ReachZ = AbsRz * HalfX + AbsUz * HalfY + AbsLz * HalfZ
@@ -222,12 +325,75 @@ function HashGridVoxelizer.VoxelizeEntity(
 		MaxVoxelZ = MinVoxelZ
 	end
 
-	-- Precompute algebraic OBB local-slab limits (half-size + projected voxel half-extent)
+	local MinGridX = math.floor(MinVoxelX / VOXELS_PER_AXIS)
+	local MaxGridX = math.floor(MaxVoxelX / VOXELS_PER_AXIS)
+	local MinGridY = math.floor(MinVoxelY / VOXELS_PER_AXIS)
+	local MaxGridY = math.floor(MaxVoxelY / VOXELS_PER_AXIS)
+	local MinGridZ = math.floor(MinVoxelZ / VOXELS_PER_AXIS)
+	local MaxGridZ = math.floor(MaxVoxelZ / VOXELS_PER_AXIS)
+
+	local MaskedEntityId = bit32.band(EntityId, ECS_ID_MASK)
+	local CurrentBoxCount = BoxCount
+
+	-- Unit basis is axis-aligned iff |vx| + |vy| + |vz| == 1 on all 3 axes
+	local AxisLimit = 1 + EPSILON
+	local IsAxisAligned = (AbsRx + AbsRy + AbsRz <= AxisLimit)
+		and (AbsUx + AbsUy + AbsUz <= AxisLimit)
+		and (AbsLx + AbsLy + AbsLz <= AxisLimit)
+
+	-- Fast path: axis-aligned entities fill clamped chunk spans directly with zero SAT math
+	if IsAxisAligned then
+		for GridZ = MinGridZ, MaxGridZ do
+			local BaseVoxelZ = GridZ * VOXELS_PER_AXIS
+			local StartZ = math.max(0, MinVoxelZ - BaseVoxelZ)
+			local EndZ = math.min(VOXELS_PER_AXIS - 1, MaxVoxelZ - BaseVoxelZ)
+
+			for GridY = MinGridY, MaxGridY do
+				local BaseVoxelY = GridY * VOXELS_PER_AXIS
+				local StartY = math.max(0, MinVoxelY - BaseVoxelY)
+				local EndY = math.min(VOXELS_PER_AXIS - 1, MaxVoxelY - BaseVoxelY)
+
+				for GridX = MinGridX, MaxGridX do
+					local BoxIndex: number
+					BoxIndex, CurrentBoxCount =
+						HashGridVoxelizer.AcquireBoxIndex(HashSlots, BoxKeys, CurrentBoxCount, GridX, GridY, GridZ)
+					if BoxIndex == 0 then
+						continue
+					end
+
+					local BoxByteBase = (BoxIndex - 1) * BOX_BUFFER_BYTE_SIZE
+					local BaseVoxelX = GridX * VOXELS_PER_AXIS
+					local StartX = math.max(0, MinVoxelX - BaseVoxelX)
+					local EndX = math.min(VOXELS_PER_AXIS - 1, MaxVoxelX - BaseVoxelX)
+
+					for LocalZ = StartZ, EndZ do
+						local ZSliceOffset = LocalZ * VOXELS_PER_SLICE
+						local ZBits = bit32.lshift(LocalZ, LOCAL_Z_SHIFT)
+
+						for LocalY = StartY, EndY do
+							local YZByteBase = BoxByteBase + (ZSliceOffset + LocalY * VOXELS_PER_AXIS) * VOXEL_STRIDE
+							local YZBits = bit32.bor(VOXEL_OCCUPIED_FLAG, ZBits, bit32.lshift(LocalY, LOCAL_Y_SHIFT))
+
+							for LocalX = StartX, EndX do
+								local VoxelData = bit32.bor(YZBits, bit32.lshift(LocalX, LOCAL_X_SHIFT))
+								local PackedWord =
+									bit32.bor(MaskedEntityId, bit32.lshift(VoxelData, VOXEL_DATA_BIT_OFFSET))
+								buffer.writeu32(VoxelBuffer, YZByteBase + LocalX * VOXEL_STRIDE, PackedWord)
+							end
+						end
+					end
+				end
+			end
+		end
+
+		return CurrentBoxCount
+	end
+
+	-- Oriented path: precompute 3 OBB local-slab limits + 9 cross-axis SAT limits
 	local LimitRight = HalfX + HALF_VOXEL_SIZE * (AbsRx + AbsRy + AbsRz) + EPSILON
 	local LimitUp = HalfY + HALF_VOXEL_SIZE * (AbsUx + AbsUy + AbsUz) + EPSILON
 	local LimitLook = HalfZ + HALF_VOXEL_SIZE * (AbsLx + AbsLy + AbsLz) + EPSILON
 
-	-- Precompute the 9 cross-axis SAT limits (WorldAxis x ObbAxis) for exact rotated-edge clipping
 	local LimitExR = HalfY * math.abs(UpZ * RightY - UpY * RightZ)
 		+ HalfZ * math.abs(LookZ * RightY - LookY * RightZ)
 		+ HALF_VOXEL_SIZE * (AbsRy + AbsRz)
@@ -267,95 +433,119 @@ function HashGridVoxelizer.VoxelizeEntity(
 		+ HALF_VOXEL_SIZE * (AbsLx + AbsLy)
 		+ EPSILON
 
-	local MaskedEntityId = bit32.band(EntityId, ECS_ID_MASK)
+	for GridZ = MinGridZ, MaxGridZ do
+		local BaseVoxelZ = GridZ * VOXELS_PER_AXIS
+		local StartZ = math.max(0, MinVoxelZ - BaseVoxelZ)
+		local EndZ = math.min(VOXELS_PER_AXIS - 1, MaxVoxelZ - BaseVoxelZ)
 
-	for GlobalZ = MinVoxelZ, MaxVoxelZ do
-		local DeltaZ = (GlobalZ + 0.5) * VOXEL_SIZE - CenterZ
-		local GridZ = math.floor(GlobalZ / VOXELS_PER_AXIS)
-		local LocalZ = GlobalZ - GridZ * VOXELS_PER_AXIS
-		local ZSliceOffset = LocalZ * VOXELS_PER_SLICE
-		local ZBits = bit32.lshift(LocalZ, LOCAL_Z_SHIFT)
+		for GridY = MinGridY, MaxGridY do
+			local BaseVoxelY = GridY * VOXELS_PER_AXIS
+			local StartY = math.max(0, MinVoxelY - BaseVoxelY)
+			local EndY = math.min(VOXELS_PER_AXIS - 1, MaxVoxelY - BaseVoxelY)
 
-		for GlobalY = MinVoxelY, MaxVoxelY do
-			local DeltaY = (GlobalY + 0.5) * VOXEL_SIZE - CenterY
-			if math.abs(DeltaZ * RightY - DeltaY * RightZ) > LimitExR then
-				continue
-			end
-			if math.abs(DeltaZ * UpY - DeltaY * UpZ) > LimitExU then
-				continue
-			end
-			if math.abs(DeltaZ * LookY - DeltaY * LookZ) > LimitExL then
-				continue
-			end
+			for GridX = MinGridX, MaxGridX do
+				local BaseVoxelX = GridX * VOXELS_PER_AXIS
+				local StartX = math.max(0, MinVoxelX - BaseVoxelX)
+				local EndX = math.min(VOXELS_PER_AXIS - 1, MaxVoxelX - BaseVoxelX)
 
-			local GridY = math.floor(GlobalY / VOXELS_PER_AXIS)
-			local LocalY = GlobalY - GridY * VOXELS_PER_AXIS
-			local YZOffset = ZSliceOffset + LocalY * VOXELS_PER_AXIS
-			local YZBits = bit32.bor(VOXEL_OCCUPIED_FLAG, ZBits, bit32.lshift(LocalY, LOCAL_Y_SHIFT))
+				local BoxByteBase = -1
+				local ChunkFull = false
 
-			local PartialRight = DeltaY * RightY + DeltaZ * RightZ
-			local PartialUp = DeltaY * UpY + DeltaZ * UpZ
-			local PartialLook = DeltaY * LookY + DeltaZ * LookZ
+				for LocalZ = StartZ, EndZ do
+					if ChunkFull then
+						break
+					end
 
-			local CachedGridX: number? = nil
-			local CachedBox: BoxEntry? = nil
+					local DeltaZ = (BaseVoxelZ + LocalZ + 0.5) * VOXEL_SIZE - CenterZ
+					local ZSliceOffset = LocalZ * VOXELS_PER_SLICE
+					local ZBits = bit32.lshift(LocalZ, LOCAL_Z_SHIFT)
 
-			for GlobalX = MinVoxelX, MaxVoxelX do
-				local DeltaX = (GlobalX + 0.5) * VOXEL_SIZE - CenterX
+					for LocalY = StartY, EndY do
+						if ChunkFull then
+							break
+						end
 
-				-- Algebraic local-frame slab checks: |(VoxelCenter - Center) . Axis| <= Limit
-				if math.abs(DeltaX * RightX + PartialRight) > LimitRight then
-					continue
-				end
-				if math.abs(DeltaX * UpX + PartialUp) > LimitUp then
-					continue
-				end
-				if math.abs(DeltaX * LookX + PartialLook) > LimitLook then
-					continue
-				end
+						local DeltaY = (BaseVoxelY + LocalY + 0.5) * VOXEL_SIZE - CenterY
+						if math.abs(DeltaZ * RightY - DeltaY * RightZ) > LimitExR then
+							continue
+						end
+						if math.abs(DeltaZ * UpY - DeltaY * UpZ) > LimitExU then
+							continue
+						end
+						if math.abs(DeltaZ * LookY - DeltaY * LookZ) > LimitExL then
+							continue
+						end
 
-				-- Remaining cross-axis edge checks involving X
-				if math.abs(DeltaX * RightZ - DeltaZ * RightX) > LimitEyR then
-					continue
-				end
-				if math.abs(DeltaY * RightX - DeltaX * RightY) > LimitEzR then
-					continue
-				end
-				if math.abs(DeltaX * UpZ - DeltaZ * UpX) > LimitEyU then
-					continue
-				end
-				if math.abs(DeltaY * UpX - DeltaX * UpY) > LimitEzU then
-					continue
-				end
-				if math.abs(DeltaX * LookZ - DeltaZ * LookX) > LimitEyL then
-					continue
-				end
-				if math.abs(DeltaY * LookX - DeltaX * LookY) > LimitEzL then
-					continue
-				end
+						local YZOffset = ZSliceOffset + LocalY * VOXELS_PER_AXIS
+						local YZBits = bit32.bor(VOXEL_OCCUPIED_FLAG, ZBits, bit32.lshift(LocalY, LOCAL_Y_SHIFT))
+						local PartialRight = DeltaY * RightY + DeltaZ * RightZ
+						local PartialUp = DeltaY * UpY + DeltaZ * UpZ
+						local PartialLook = DeltaY * LookY + DeltaZ * LookZ
 
-				local GridX = math.floor(GlobalX / VOXELS_PER_AXIS)
-				local TargetBox = CachedBox
-				if GridX ~= CachedGridX or TargetBox == nil then
-					TargetBox = AcquireBox(GridX, GridY, GridZ)
-					CachedGridX = GridX
-					CachedBox = TargetBox
-				end
+						for LocalX = StartX, EndX do
+							local DeltaX = (BaseVoxelX + LocalX + 0.5) * VOXEL_SIZE - CenterX
 
-				local LocalX = GlobalX - GridX * VOXELS_PER_AXIS
-				local ByteOffset = (YZOffset + LocalX) * VOXEL_STRIDE
-				local VoxelData = bit32.bor(YZBits, bit32.lshift(LocalX, LOCAL_X_SHIFT))
-				local PackedWord = bit32.bor(MaskedEntityId, bit32.lshift(VoxelData, VOXEL_DATA_BIT_OFFSET))
+							if math.abs(DeltaX * RightX + PartialRight) > LimitRight then
+								continue
+							end
+							if math.abs(DeltaX * UpX + PartialUp) > LimitUp then
+								continue
+							end
+							if math.abs(DeltaX * LookX + PartialLook) > LimitLook then
+								continue
+							end
+							if math.abs(DeltaX * RightZ - DeltaZ * RightX) > LimitEyR then
+								continue
+							end
+							if math.abs(DeltaY * RightX - DeltaX * RightY) > LimitEzR then
+								continue
+							end
+							if math.abs(DeltaX * UpZ - DeltaZ * UpX) > LimitEyU then
+								continue
+							end
+							if math.abs(DeltaY * UpX - DeltaX * UpY) > LimitEzU then
+								continue
+							end
+							if math.abs(DeltaX * LookZ - DeltaZ * LookX) > LimitEyL then
+								continue
+							end
+							if math.abs(DeltaY * LookX - DeltaX * LookY) > LimitEzL then
+								continue
+							end
 
-				local ResolvedBox = TargetBox :: BoxEntry
-				local BitfieldBuffer = ResolvedBox.Bitfield
-				if buffer.readu32(BitfieldBuffer, ByteOffset) == 0 then
-					ResolvedBox.OccupiedCount += 1
+							if BoxByteBase < 0 then
+								local BoxIndex: number
+								BoxIndex, CurrentBoxCount = HashGridVoxelizer.AcquireBoxIndex(
+									HashSlots,
+									BoxKeys,
+									CurrentBoxCount,
+									GridX,
+									GridY,
+									GridZ
+								)
+								if BoxIndex == 0 then
+									ChunkFull = true
+									break
+								end
+								BoxByteBase = (BoxIndex - 1) * BOX_BUFFER_BYTE_SIZE
+							end
+
+							local VoxelData = bit32.bor(YZBits, bit32.lshift(LocalX, LOCAL_X_SHIFT))
+							local PackedWord =
+								bit32.bor(MaskedEntityId, bit32.lshift(VoxelData, VOXEL_DATA_BIT_OFFSET))
+							buffer.writeu32(
+								VoxelBuffer,
+								BoxByteBase + (YZOffset + LocalX) * VOXEL_STRIDE,
+								PackedWord
+							)
+						end
+					end
 				end
-				buffer.writeu32(BitfieldBuffer, ByteOffset, PackedWord)
 			end
 		end
 	end
+
+	return CurrentBoxCount
 end
 
 return HashGridVoxelizer

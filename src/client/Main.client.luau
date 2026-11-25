@@ -9,12 +9,13 @@ local ClientFolder = script.Parent
 local ClientGameplayFolder = ClientFolder.Parent:WaitForChild("ClientGameplay")
 local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 local SystemsFolder = SharedFolder:WaitForChild("Systems")
+local SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
 
 local Bvh = require(ReplicatedStorage.Shared.Systems.Bvh)
 local EcsStorage = require(ClientFolder.EcsStorage)
-local Player = require(SystemsFolder:WaitForChild("Player"))
-local CameraService = require(SystemsFolder:WaitForChild("Camera"):WaitForChild("CameraService"))
-local CameraStore = require(SystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
+local Player = require(SubSystemsFolder:WaitForChild("Player"))
+local CameraService = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraService"))
+local CameraStore = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
 local Combat = require(ClientGameplayFolder:WaitForChild("Combat"))
 local Renderer = require(SystemsFolder:WaitForChild("Render"))
 local BVH = require(SystemsFolder:WaitForChild("Bvh"))
@@ -24,7 +25,7 @@ local VerticeFile = require(SystemsFolder:WaitForChild("Render"):WaitForChild("C
 local HealthBar = require(ClientGameplayFolder:WaitForChild("UI"):WaitForChild("HealthBar"))
 local Sun = require(script.Parent.Sun) -- NEW
 local HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
-local Box = require(SystemsFolder:WaitForChild("Box"))
+local Box = require(SubSystemsFolder:WaitForChild("Box"))
 
 local CAMERA_QUERY_DISTANCE = 10
 local CAMERA_QUERY_SIZE = Vector3.new(10, 10, 10)
@@ -134,10 +135,9 @@ RunService.RenderStepped:Connect(function(dt: number)
 	local CameraCFrame = CameraStore.GetCameraTable().CameraCFrame
 	local QueryPosition = CameraCFrame.Position + CameraCFrame.LookVector * CAMERA_QUERY_DISTANCE
 
-	local boundsids = Box.GetPartsInBounds(QueryPosition, 20, HashGridService)
+	local boundsids = Box.GetPartsInBounds(QueryPosition, 20, HashGridService) -- showing it works
 	for i = 1, #boundsids do
 		local numba = boundsids[i]
-		print(numba)
 	end
 
 	if BvhRoot then

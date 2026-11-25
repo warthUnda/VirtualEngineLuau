@@ -18,7 +18,7 @@ const RunService = game:GetService("RunService")
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const CameraStore = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
+const CameraStore = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
 const Night = require(ConfigsFolder:WaitForChild("Night"))
 
 -- Configs --

@@ -18,7 +18,7 @@ const UserInputService = game:GetService("UserInputService") :: UserInputService
 const IS_CLIENT = RunService:IsClient() :: boolean
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
-const SystemsFolder = SharedFolder:WaitForChild("Systems")
+const SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
 
 -- Libraries --
 const CameraConfig = require(ConfigsFolder:WaitForChild("CameraConfig"))
@@ -163,7 +163,7 @@ local function stepCameraTransform(CamObj: CameraObject)
 		return
 	end
 	if not CachedPlayerModule then
-		const ResolvedPlayer: any = require(SystemsFolder:WaitForChild("Player"))
+		const ResolvedPlayer: any = require(SubSystemsFolder:WaitForChild("Player"))
 		CachedPlayerModule = ResolvedPlayer
 	end
 	const PlayerMod = CachedPlayerModule :: { GetData: () -> { Position: Vector3 } }

@@ -3,9 +3,11 @@ local Uis = game:GetService("UserInputService")
 
 local Movement = {}
 
-local SystemsFolder = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems")
+local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+local SystemsFolder = SharedFolder:WaitForChild("Systems")
+local SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
 local Bvh = require(SystemsFolder:WaitForChild("Bvh"))
-local CameraStore = require(SystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
+local CameraStore = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
 
 local GROUND_CHECK_DISTANCE = 3
 local GROUND_CHECK_DIRECTION = Vector3.new(0, -1, 0)

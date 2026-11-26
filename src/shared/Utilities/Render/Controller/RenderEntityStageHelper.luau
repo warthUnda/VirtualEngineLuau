@@ -98,7 +98,43 @@ local function packLitColor(R: number, G: number, B: number, Illumination: numbe
 	)
 end
 
-local function emitProjectedTriangle(
+local function emitUntexTriangle(
+	Out: StageOutput,
+	MaxW: number, MaxH: number,
+	X0: number, Y0: number, IZ0: number,
+	X1: number, Y1: number, IZ1: number,
+	X2: number, Y2: number, IZ2: number,
+	PackedColor: number
+)
+	const Area = (X2 - X0) * (Y1 - Y0) - (Y2 - Y0) * (X1 - X0) :: number
+	if Area <= MIN_TRIANGLE_AREA then return end
+	const MinX = math.max(0, math.min(X0, X1, X2)) :: number
+	const MaxX = math.min(MaxW, math.max(X0, X1, X2)) :: number
+	const MinY = math.max(0, math.min(Y0, Y1, Y2)) :: number
+	const MaxY = math.min(MaxH, math.max(Y0, Y1, Y2)) :: number
+	if MinX > MaxX or MinY > MaxY then return end
+
+	const Count = Out.UntexCount :: number
+	if Count >= Out.MaxUntex then return end
+
+	const InvA = 1 / Area :: number
+	const Off = Count * UNTEXTURED_STRIDE :: number
+	const Tris = Out.UntexTris
+	buffer.writei16(Tris, Off, X0); buffer.writei16(Tris, Off + 2, Y0); buffer.writef32(Tris, Off + 4, IZ0 * InvA)
+	buffer.writei16(Tris, Off + 8, X1); buffer.writei16(Tris, Off + 10, Y1); buffer.writef32(Tris, Off + 12, IZ1 * InvA)
+	buffer.writei16(Tris, Off + 16, X2); buffer.writei16(Tris, Off + 18, Y2); buffer.writef32(Tris, Off + 20, IZ2 * InvA)
+	buffer.writeu32(Tris, Off + 24, PackedColor)
+	const BOff = Count * 4 :: number
+	buffer.writeu16(Out.UntexBounds, BOff, MinY); buffer.writeu16(Out.UntexBounds, BOff + 2, MaxY)
+	const Cost = math.floor((MaxX - MinX + 1) * 0.5 * UNTEX_SPAN_WEIGHT + UNTEX_BASE_COST) :: number
+	const RowWorkDiff = Out.RowWorkDiff
+	const SOff, EOff = MinY * 4, (MaxY + 1) * 4
+	buffer.writei32(RowWorkDiff, SOff, buffer.readi32(RowWorkDiff, SOff) + Cost)
+	buffer.writei32(RowWorkDiff, EOff, buffer.readi32(RowWorkDiff, EOff) - Cost)
+	Out.UntexCount = Count + 1
+end
+
+local function emitTexTriangle(
 	Out: StageOutput,
 	MaxW: number, MaxH: number,
 	X0: number, Y0: number, IZ0: number, U0: number, V0: number,
@@ -107,58 +143,32 @@ local function emitProjectedTriangle(
 	PackedColor: number, TextureId: number
 )
 	const Area = (X2 - X0) * (Y1 - Y0) - (Y2 - Y0) * (X1 - X0) :: number
-	if Area <= MIN_TRIANGLE_AREA then
-		return
-	end
+	if Area <= MIN_TRIANGLE_AREA then return end
 	const MinX = math.max(0, math.min(X0, X1, X2)) :: number
 	const MaxX = math.min(MaxW, math.max(X0, X1, X2)) :: number
 	const MinY = math.max(0, math.min(Y0, Y1, Y2)) :: number
 	const MaxY = math.min(MaxH, math.max(Y0, Y1, Y2)) :: number
-	if MinX > MaxX or MinY > MaxY then
-		return
-	end
+	if MinX > MaxX or MinY > MaxY then return end
+
+	const Count = Out.TexCount :: number
+	if Count >= Out.MaxTex then return end
 
 	const InvA = 1 / Area :: number
 	const SZ0, SZ1, SZ2 = IZ0 * InvA, IZ1 * InvA, IZ2 * InvA
-	const HalfSpan = (MaxX - MinX + 1) * 0.5 :: number
-	const RowWorkDiff = Out.RowWorkDiff
-
-	if TextureId == 0 then
-		if Out.UntexCount >= Out.MaxUntex then
-			return
-		end
-		const Off = Out.UntexCount * UNTEXTURED_STRIDE :: number
-		const Tris = Out.UntexTris
-		buffer.writei16(Tris, Off, X0); buffer.writei16(Tris, Off + 2, Y0); buffer.writef32(Tris, Off + 4, SZ0)
-		buffer.writei16(Tris, Off + 8, X1); buffer.writei16(Tris, Off + 10, Y1); buffer.writef32(Tris, Off + 12, SZ1)
-		buffer.writei16(Tris, Off + 16, X2); buffer.writei16(Tris, Off + 18, Y2); buffer.writef32(Tris, Off + 20, SZ2)
-		buffer.writeu32(Tris, Off + 24, PackedColor)
-		const BOff = Out.UntexCount * 4 :: number
-		buffer.writeu16(Out.UntexBounds, BOff, MinY); buffer.writeu16(Out.UntexBounds, BOff + 2, MaxY)
-		const Cost = math.floor(HalfSpan * UNTEX_SPAN_WEIGHT + UNTEX_BASE_COST) :: number
-		const SOff, EOff = MinY * 4, (MaxY + 1) * 4
-		buffer.writei32(RowWorkDiff, SOff, buffer.readi32(RowWorkDiff, SOff) + Cost)
-		buffer.writei32(RowWorkDiff, EOff, buffer.readi32(RowWorkDiff, EOff) - Cost)
-		Out.UntexCount += 1
-		return
-	end
-
-	if Out.TexCount >= Out.MaxTex then
-		return
-	end
-	const Off = Out.TexCount * TEXTURED_STRIDE :: number
+	const Off = Count * TEXTURED_STRIDE :: number
 	const Tris = Out.TexTris
 	buffer.writei16(Tris, Off, X0); buffer.writei16(Tris, Off + 2, Y0); buffer.writef32(Tris, Off + 4, SZ0); buffer.writef32(Tris, Off + 8, SZ0 * U0); buffer.writef32(Tris, Off + 12, SZ0 * V0)
 	buffer.writei16(Tris, Off + 16, X1); buffer.writei16(Tris, Off + 18, Y1); buffer.writef32(Tris, Off + 20, SZ1); buffer.writef32(Tris, Off + 24, SZ1 * U1); buffer.writef32(Tris, Off + 28, SZ1 * V1)
 	buffer.writei16(Tris, Off + 32, X2); buffer.writei16(Tris, Off + 34, Y2); buffer.writef32(Tris, Off + 36, SZ2); buffer.writef32(Tris, Off + 40, SZ2 * U2); buffer.writef32(Tris, Off + 44, SZ2 * V2)
 	buffer.writeu32(Tris, Off + 48, PackedColor); buffer.writeu32(Tris, Off + 52, TextureId)
-	const BOff = Out.TexCount * 4 :: number
+	const BOff = Count * 4 :: number
 	buffer.writeu16(Out.TexBounds, BOff, MinY); buffer.writeu16(Out.TexBounds, BOff + 2, MaxY)
-	const Cost = math.floor(HalfSpan * TEX_SPAN_WEIGHT + TEX_BASE_COST) :: number
+	const Cost = math.floor((MaxX - MinX + 1) * 0.5 * TEX_SPAN_WEIGHT + TEX_BASE_COST) :: number
+	const RowWorkDiff = Out.RowWorkDiff
 	const SOff, EOff = MinY * 4, (MaxY + 1) * 4
 	buffer.writei32(RowWorkDiff, SOff, buffer.readi32(RowWorkDiff, SOff) + Cost)
 	buffer.writei32(RowWorkDiff, EOff, buffer.readi32(RowWorkDiff, EOff) - Cost)
-	Out.TexCount += 1
+	Out.TexCount = Count + 1
 end
 
 local function emitProjectedQuad(
@@ -171,14 +181,19 @@ local function emitProjectedQuad(
 	ScaleU: number, ScaleV: number,
 	PackedColor: number, TextureId: number
 )
-	emitProjectedTriangle(
+	if TextureId == 0 then
+		emitUntexTriangle(Out, MaxW, MaxH, X0, Y0, IZ0, X1, Y1, IZ1, X2, Y2, IZ2, PackedColor)
+		emitUntexTriangle(Out, MaxW, MaxH, X0, Y0, IZ0, X2, Y2, IZ2, X3, Y3, IZ3, PackedColor)
+		return
+	end
+	emitTexTriangle(
 		Out, MaxW, MaxH,
 		X0, Y0, IZ0, 0, ScaleV,
 		X1, Y1, IZ1, 0, 0,
 		X2, Y2, IZ2, ScaleU, 0,
 		PackedColor, TextureId
 	)
-	emitProjectedTriangle(
+	emitTexTriangle(
 		Out, MaxW, MaxH,
 		X0, Y0, IZ0, 0, ScaleV,
 		X2, Y2, IZ2, ScaleU, 0,
@@ -195,10 +210,11 @@ local function submitClippedFace(
 	ScaleU: number, ScaleV: number,
 	PackedColor: number, TextureId: number
 )
-	if TextureId == 0 and Out.UntexCount >= Out.MaxUntex then return end
-	if TextureId > 0 and Out.TexCount >= Out.MaxTex then return end
+	const IsUntex = (TextureId == 0) :: boolean
+	if IsUntex and Out.UntexCount >= Out.MaxUntex then return end
+	if not IsUntex and Out.TexCount >= Out.MaxTex then return end
 
-	const PolyVertCount = RenderMath.ClipAndProjectFace(Scratch, Cam, V0Off, V1Off, V2Off, V3Off, ScaleU, ScaleV)
+	const PolyVertCount = RenderMath.ClipAndProjectFace(Scratch, Cam, V0Off, V1Off, V2Off, V3Off, ScaleU, ScaleV, IsUntex)
 	if PolyVertCount < 3 then
 		return
 	end
@@ -206,11 +222,25 @@ local function submitClippedFace(
 	const Proj = Scratch.ProjectedVertices
 	const MaxW, MaxH = Cam.Width - 1, Cam.Height - 1
 	const V0X, V0Y, IZ0 = buffer.readf32(Proj, 0), buffer.readf32(Proj, 4), buffer.readf32(Proj, 8)
-	const U0, V0 = buffer.readf32(Proj, 12), buffer.readf32(Proj, 16)
 
+	if IsUntex then
+		for TriIdx = 2, PolyVertCount - 1 do
+			const V1O, V2O = (TriIdx - 1) * 24, TriIdx * 24
+			emitUntexTriangle(
+				Out, MaxW, MaxH,
+				V0X, V0Y, IZ0,
+				buffer.readf32(Proj, V1O), buffer.readf32(Proj, V1O + 4), buffer.readf32(Proj, V1O + 8),
+				buffer.readf32(Proj, V2O), buffer.readf32(Proj, V2O + 4), buffer.readf32(Proj, V2O + 8),
+				PackedColor
+			)
+		end
+		return
+	end
+
+	const U0, V0 = buffer.readf32(Proj, 12), buffer.readf32(Proj, 16)
 	for TriIdx = 2, PolyVertCount - 1 do
 		const V1O, V2O = (TriIdx - 1) * 24, TriIdx * 24
-		emitProjectedTriangle(
+		emitTexTriangle(
 			Out, MaxW, MaxH,
 			V0X, V0Y, IZ0, U0, V0,
 			buffer.readf32(Proj, V1O), buffer.readf32(Proj, V1O + 4), buffer.readf32(Proj, V1O + 8), buffer.readf32(Proj, V1O + 12), buffer.readf32(Proj, V1O + 16),
@@ -235,22 +265,48 @@ local function stageCubeEntity(
 	const Rel = PartPos - Cam.Pos
 	const CenterZ = vector.dot(Rel, Cam.Look) :: number
 
-	const LookA = vector.create(buffer.readf32(DirBuf, DirOff), buffer.readf32(DirBuf, DirOff + 4), buffer.readf32(DirBuf, DirOff + 8))
-	const UpA = vector.create(buffer.readf32(DirBuf, DirOff + 12), buffer.readf32(DirBuf, DirOff + 16), buffer.readf32(DirBuf, DirOff + 20))
-	const RightA = vector.create(buffer.readf32(DirBuf, DirOff + 24), buffer.readf32(DirBuf, DirOff + 28), buffer.readf32(DirBuf, DirOff + 32))
+	const LookZVal = buffer.readf32(DirBuf, DirOff + 8) :: number
+	const UpYVal = buffer.readf32(DirBuf, DirOff + 16) :: number
+	const RightXVal = buffer.readf32(DirBuf, DirOff + 24) :: number
+	const IsIdentityAxis = (LookZVal == -1 and UpYVal == 1 and RightXVal == 1 and Cam.CamColX ~= nil) :: boolean
 
-	const WR, WU, WL = RightA * HX, UpA * HY, LookA * HZ
-	const RZ, UZ, LZ = vector.dot(WR, Cam.Look), vector.dot(WU, Cam.Look), vector.dot(WL, Cam.Look)
-	const ExtZ = math.abs(RZ) + math.abs(UZ) + math.abs(LZ) :: number
-	const MaxZ, MinZ = CenterZ + ExtZ, CenterZ - ExtZ
-	if MaxZ < NEAR_CLIP or MinZ > FAR_CLIP then
-		return
+	local CamR: vector, CamU: vector, CamL: vector
+	local MaxZ: number, MinZ: number
+	local LCamX: number, LCamY: number, LCamZ: number
+	local SunX: number, SunY: number, SunZ: number
+	local CenterX: number, CenterY: number
+
+	if IsIdentityAxis then
+		const ColX = Cam.CamColX :: vector
+		const ColY = Cam.CamColY :: vector
+		const ColZ = Cam.CamColZ :: vector
+		const RZ, UZ, LZ = ColX.z * HX, ColY.z * HY, -ColZ.z * HZ
+		const ExtZ = math.abs(RZ) + math.abs(UZ) + math.abs(LZ) :: number
+		MaxZ, MinZ = CenterZ + ExtZ, CenterZ - ExtZ
+		if MaxZ < NEAR_CLIP or MinZ > FAR_CLIP then return end
+
+		CenterX, CenterY = vector.dot(Rel, Cam.Right), vector.dot(Rel, Cam.Up)
+		CamR, CamU, CamL = ColX * HX, ColY * HY, -ColZ * HZ
+		LCamX, LCamY, LCamZ = -Rel.x, -Rel.y, Rel.z
+		SunX, SunY, SunZ = SUN_VEC.x, SUN_VEC.y, -SUN_VEC.z
+	else
+		const LookA = vector.create(buffer.readf32(DirBuf, DirOff), buffer.readf32(DirBuf, DirOff + 4), LookZVal)
+		const UpA = vector.create(buffer.readf32(DirBuf, DirOff + 12), UpYVal, buffer.readf32(DirBuf, DirOff + 20))
+		const RightA = vector.create(RightXVal, buffer.readf32(DirBuf, DirOff + 28), buffer.readf32(DirBuf, DirOff + 32))
+
+		const WR, WU, WL = RightA * HX, UpA * HY, LookA * HZ
+		const RZ, UZ, LZ = vector.dot(WR, Cam.Look), vector.dot(WU, Cam.Look), vector.dot(WL, Cam.Look)
+		const ExtZ = math.abs(RZ) + math.abs(UZ) + math.abs(LZ) :: number
+		MaxZ, MinZ = CenterZ + ExtZ, CenterZ - ExtZ
+		if MaxZ < NEAR_CLIP or MinZ > FAR_CLIP then return end
+
+		CenterX, CenterY = vector.dot(Rel, Cam.Right), vector.dot(Rel, Cam.Up)
+		CamR = vector.create(vector.dot(WR, Cam.Right), vector.dot(WR, Cam.Up), RZ)
+		CamU = vector.create(vector.dot(WU, Cam.Right), vector.dot(WU, Cam.Up), UZ)
+		CamL = vector.create(vector.dot(WL, Cam.Right), vector.dot(WL, Cam.Up), LZ)
+		LCamX, LCamY, LCamZ = -vector.dot(Rel, RightA), -vector.dot(Rel, UpA), -vector.dot(Rel, LookA)
+		SunX, SunY, SunZ = vector.dot(RightA, SUN_VEC), vector.dot(UpA, SUN_VEC), vector.dot(LookA, SUN_VEC)
 	end
-
-	const CenterX, CenterY = vector.dot(Rel, Cam.Right), vector.dot(Rel, Cam.Up)
-	const CamR = vector.create(vector.dot(WR, Cam.Right), vector.dot(WR, Cam.Up), RZ)
-	const CamU = vector.create(vector.dot(WU, Cam.Right), vector.dot(WU, Cam.Up), UZ)
-	const CamL = vector.create(vector.dot(WL, Cam.Right), vector.dot(WL, Cam.Up), LZ)
 
 	const ClampedMaxZ = math.max(MaxZ, NEAR_CLIP) :: number
 	const ExtX = math.abs(CamR.x) + math.abs(CamU.x) + math.abs(CamL.x) :: number
@@ -264,6 +320,14 @@ local function stageCubeEntity(
 		return
 	end
 
+	const Focal = Cam.FocalLength :: number
+	if MinZ >= NEAR_CLIP then
+		const SubPixelLimit = 0.25 * MinZ :: number
+		if ExtX * Focal < SubPixelLimit and ExtY * Focal < SubPixelLimit then
+			return
+		end
+	end
+
 	-- 14-op add/sub vector tree for all 8 corners
 	const CamC = vector.create(CenterX, CenterY, CenterZ)
 	const CM, CP = CamC - CamR, CamC + CamR
@@ -271,8 +335,6 @@ local function stageCubeEntity(
 	const V1, V2, V3, V4 = CMM + CamL, CPM + CamL, CPP + CamL, CMP + CamL
 	const V5, V6, V7, V8 = CMM - CamL, CPM - CamL, CPP - CamL, CMP - CamL
 
-	const LCamX, LCamY, LCamZ = -vector.dot(Rel, RightA), -vector.dot(Rel, UpA), -vector.dot(Rel, LookA)
-	const SunX, SunY, SunZ = vector.dot(RightA, SUN_VEC), vector.dot(UpA, SUN_VEC), vector.dot(LookA, SUN_VEC)
 	const AllInside = (
 		MinZ >= NEAR_CLIP and MaxZ <= FAR_CLIP
 		and (math.abs(CenterX) + ExtX) <= MinZ * Cam.GuardBandX
@@ -280,7 +342,7 @@ local function stageCubeEntity(
 	) :: boolean
 
 	if AllInside then
-		const Focal, HalfW, HalfH = Cam.FocalLength, Cam.HalfWidth, Cam.HalfHeight
+		const HalfW, HalfH = Cam.HalfWidth, Cam.HalfHeight
 		const MaxW, MaxH = Cam.Width - 1, Cam.Height - 1
 		const IZ1 = 1 / V1.z; const S1 = IZ1 * Focal; const X1, Y1 = math.floor(V1.x * S1 + HalfW), math.floor(-V1.y * S1 + HalfH)
 		const IZ2 = 1 / V2.z; const S2 = IZ2 * Focal; const X2, Y2 = math.floor(V2.x * S2 + HalfW), math.floor(-V2.y * S2 + HalfH)
@@ -378,6 +440,9 @@ function RenderEntityStageHelper.SyncCameraCache(
 		const LookVec = vector.create(Look.X, Look.Y, Look.Z)
 		RendererObj.CachedCameraPosVec = PosVec
 		Frame.Pos, Frame.Right, Frame.Up, Frame.Look = PosVec, RightVec, UpVec, LookVec
+		Frame.CamColX = vector.create(RightVec.x, UpVec.x, LookVec.x)
+		Frame.CamColY = vector.create(RightVec.y, UpVec.y, LookVec.y)
+		Frame.CamColZ = vector.create(RightVec.z, UpVec.z, LookVec.z)
 	end
 
 	if
@@ -463,37 +528,43 @@ function RenderEntityStageHelper.StageEntitySlice(
 		const IsVisible, LocalCam, HalfSize, LocalSun, AllInside = RenderMath.TransformShapeCameraVertices(
 			PosBuf, DirBuf, SizeBuf, CompOff, DirOff,
 			ShapeMesh.LocalVertices, ShapeMesh.VertexCount, ScreenVerts,
-			Cam.Pos, Cam.Right, Cam.Up, Cam.Look, SUN_VEC, Cam.GuardBandX, Cam.GuardBandY
+			Cam.Pos, Cam.Right, Cam.Up, Cam.Look, SUN_VEC, Cam.GuardBandX, Cam.GuardBandY,
+			ProjShapeVerts, Cam.FocalLength, HalfW, HalfH
 		)
 		if not IsVisible then
 			continue
 		end
 
-		if AllInside then
-			for VIdx = 0, ShapeMesh.VertexCount - 1 do
-				const VOff = VIdx * 12 :: number
-				const IZ = 1 / buffer.readf32(ScreenVerts, VOff + 8) :: number
-				const Sc = IZ * Cam.FocalLength :: number
-				buffer.writef32(ProjShapeVerts, VOff, math.floor(buffer.readf32(ScreenVerts, VOff) * Sc + HalfW))
-				buffer.writef32(ProjShapeVerts, VOff + 4, math.floor(-buffer.readf32(ScreenVerts, VOff + 4) * Sc + HalfH))
-				buffer.writef32(ProjShapeVerts, VOff + 8, IZ)
-			end
-		end
-
-		const IsUniform = ShapeMesh.IsAxisAligned or (math.abs(HalfSize.x - HalfSize.y) < 1e-4 and math.abs(HalfSize.y - HalfSize.z) < 1e-4)
+		const IsTrulyUniform = (math.abs(HalfSize.x - HalfSize.y) < 1e-4 and math.abs(HalfSize.y - HalfSize.z) < 1e-4) :: boolean
+		const IsAxisAligned = ShapeMesh.IsAxisAligned :: boolean
+		const IsUniform = IsAxisAligned or IsTrulyUniform :: boolean
+		const HasPositiveAxes = (HalfSize.x > 1e-4 and HalfSize.y > 1e-4 and HalfSize.z > 1e-4) :: boolean
 		const InvHalfSize = if not IsUniform
 			then vector.create(if HalfSize.x > 1e-4 then 1 / HalfSize.x else 1, if HalfSize.y > 1e-4 then 1 / HalfSize.y else 1, if HalfSize.z > 1e-4 then 1 / HalfSize.z else 1)
 			else vector.zero
+		const ScaledLocalCam = if (not IsUniform and HasPositiveAxes) then LocalCam * InvHalfSize else LocalCam
 		const Faces = ShapeMesh.Faces
 
 		for f = 1, #Faces do
 			const Face = Faces[f]
-			const TestNormal = if IsUniform then Face.Normal else Face.Normal * InvHalfSize
-			if vector.dot(LocalCam - Face.PointOnFace * HalfSize, TestNormal) <= -1e-3 then
+			const FaceNormal = Face.Normal
+			local FaceVisible: boolean
+			if IsTrulyUniform then
+				FaceVisible = vector.dot(LocalCam, FaceNormal) > Face.PlaneDist * HalfSize.x - 1e-3
+			elseif IsAxisAligned then
+				FaceVisible = if Face.PlaneDist == 0
+					then vector.dot(LocalCam, FaceNormal) > -1e-3
+					else vector.dot(LocalCam - Face.PointOnFace * HalfSize, FaceNormal) > -1e-3
+			elseif HasPositiveAxes then
+				FaceVisible = vector.dot(ScaledLocalCam, FaceNormal) > Face.PlaneDist - 1e-3
+			else
+				FaceVisible = vector.dot(LocalCam - Face.PointOnFace * HalfSize, FaceNormal * InvHalfSize) > -1e-3
+			end
+			if not FaceVisible then
 				continue
 			end
 
-			const UnitNormal = if IsUniform then Face.Normal else vector.normalize(TestNormal)
+			const UnitNormal = if IsUniform then FaceNormal else vector.normalize(FaceNormal * InvHalfSize)
 			const Illum = AMBIENT_LIGHT + DIFFUSE_LIGHT * math.max(0, vector.dot(UnitNormal, LocalSun)) :: number
 			const PackedColor = packLitColor(PartR, PartG, PartB, Illum)
 			const ScaleU = if Face.UAxisIndex == 1 then TileX elseif Face.UAxisIndex == 2 then TileY else TileZ :: number
@@ -507,8 +578,10 @@ function RenderEntityStageHelper.StageEntitySlice(
 				if O3 >= 0 then
 					const X3, Y3, IZ3 = buffer.readf32(ProjShapeVerts, O3), buffer.readf32(ProjShapeVerts, O3 + 4), buffer.readf32(ProjShapeVerts, O3 + 8)
 					emitProjectedQuad(Out, MaxW, MaxH, X0, Y0, IZ0, X1, Y1, IZ1, X2, Y2, IZ2, X3, Y3, IZ3, ScaleU, ScaleV, PackedColor, TextureId)
+				elseif TextureId == 0 then
+					emitUntexTriangle(Out, MaxW, MaxH, X0, Y0, IZ0, X1, Y1, IZ1, X2, Y2, IZ2, PackedColor)
 				else
-					emitProjectedTriangle(Out, MaxW, MaxH, X0, Y0, IZ0, 0, ScaleV, X1, Y1, IZ1, 0, 0, X2, Y2, IZ2, ScaleU, ScaleV, PackedColor, TextureId)
+					emitTexTriangle(Out, MaxW, MaxH, X0, Y0, IZ0, 0, ScaleV, X1, Y1, IZ1, 0, 0, X2, Y2, IZ2, ScaleU, ScaleV, PackedColor, TextureId)
 				end
 			else
 				submitClippedFace(Scratch, Cam, Out, O0, O1, O2, O3, ScaleU, ScaleV, PackedColor, TextureId)

@@ -71,7 +71,7 @@ function RenderBVHHelper.CreateState(MaxEntities: number): RenderBVHState
 		ItemIndicesBuffer = buffer.create(SafeCap * 4),
 		DynamicVisibleIds = buffer.create(SafeCap * 4),
 		StaticMembership = buffer.create(SafeCap + 1),
-		TraversalStack = buffer.create(STACK_CAPACITY * 4),
+		TraversalStack = buffer.create(STACK_CAPACITY * 8),
 		AllocatedNodeBytes = 0,
 		DynamicVisibleCount = 0,
 		LastEntityCount = -1,
@@ -209,26 +209,63 @@ function RenderBVHHelper.EnsureFresh(State: RenderBVHState, ObjectStorage: ECSMa
 	local AnyDirty = false :: boolean
 	local StaticMutated = false :: boolean
 
-	for EntityId = 1, EntityCount do
-		if buffer.readu8(DirtyFlags, EntityId - 1) == 0 then
+	const WordLimit = (EntityCount // 4) * 4 :: number
+	for WordOff = 0, WordLimit - 4, 4 do
+		if buffer.readu32(DirtyFlags, WordOff) == 0 then
 			continue
 		end
 		AnyDirty = true
-		const MemberKind = buffer.readu8(StaticMembership, EntityId) :: number
-		if MemberKind == 1 then
-			const PropReg = buffer.readu32(Properties, (EntityId - 1) * PROPERTIES_STRIDE) :: number
-			const CanDemote = (not bit32.btest(PropReg, FLAG_ANCHORED)) or bit32.btest(PropReg, FLAG_HAS_DYNAMIC_ID)
-			if CanDemote and DynamicCount < DYNAMIC_DEMOTE_BUDGET then
-				buffer.writeu8(StaticMembership, EntityId, 2)
-				buffer.writeu32(DynamicIds, DynamicCount * 4, EntityId)
-				DynamicCount += 1
-			else
+		for ByteDelta = 0, 3 do
+			const ZeroIdx = WordOff + ByteDelta :: number
+			if buffer.readu8(DirtyFlags, ZeroIdx) == 0 then
+				continue
+			end
+			const EntityId = ZeroIdx + 1 :: number
+			const MemberKind = buffer.readu8(StaticMembership, EntityId) :: number
+			if MemberKind == 1 then
+				const PropReg = buffer.readu32(Properties, ZeroIdx * PROPERTIES_STRIDE) :: number
+				const CanDemote = (not bit32.btest(PropReg, FLAG_ANCHORED)) or bit32.btest(PropReg, FLAG_HAS_DYNAMIC_ID)
+				if CanDemote and DynamicCount < DYNAMIC_DEMOTE_BUDGET then
+					buffer.writeu8(StaticMembership, EntityId, 2)
+					buffer.writeu32(DynamicIds, DynamicCount * 4, EntityId)
+					DynamicCount += 1
+				else
+					StaticMutated = true
+					break
+				end
+			elseif MemberKind == 0 then
 				StaticMutated = true
 				break
 			end
-		elseif MemberKind == 0 then
-			StaticMutated = true
+		end
+		if StaticMutated then
 			break
+		end
+	end
+
+	if not StaticMutated then
+		for ZeroIdx = WordLimit, EntityCount - 1 do
+			if buffer.readu8(DirtyFlags, ZeroIdx) == 0 then
+				continue
+			end
+			AnyDirty = true
+			const EntityId = ZeroIdx + 1 :: number
+			const MemberKind = buffer.readu8(StaticMembership, EntityId) :: number
+			if MemberKind == 1 then
+				const PropReg = buffer.readu32(Properties, ZeroIdx * PROPERTIES_STRIDE) :: number
+				const CanDemote = (not bit32.btest(PropReg, FLAG_ANCHORED)) or bit32.btest(PropReg, FLAG_HAS_DYNAMIC_ID)
+				if CanDemote and DynamicCount < DYNAMIC_DEMOTE_BUDGET then
+					buffer.writeu8(StaticMembership, EntityId, 2)
+					buffer.writeu32(DynamicIds, DynamicCount * 4, EntityId)
+					DynamicCount += 1
+				else
+					StaticMutated = true
+					break
+				end
+			elseif MemberKind == 0 then
+				StaticMutated = true
+				break
+			end
 		end
 	end
 	State.DynamicVisibleCount = DynamicCount
@@ -250,22 +287,22 @@ function RenderBVHHelper.QueryFrustumCandidates(State: RenderBVHState, OutCandid
 	const OrigX, OrigY, OrigZ, LookX, LookY, LookZ, RightX, RightY, RightZ, UpX, UpY, UpZ, TanX, TanY, NearClip, FarClip =
 		ViewCulling.GetFrustumParams()
 
-	-- 6 inward-pointing frustum plane normals: dot(P - Orig, N) + D >= 0
-	const LeftNX = RightX + LookX * TanX :: number
-	const LeftNY = RightY + LookY * TanX :: number
-	const LeftNZ = RightZ + LookZ * TanX :: number
+	-- 6 inward-pointing frustum plane normals + absolute values for branchless CenterDot +/- ExtentDot tests
+	const TwoOrigX, TwoOrigY, TwoOrigZ = OrigX * 2, OrigY * 2, OrigZ * 2
+	const TwoNear, TwoFar = NearClip * 2, FarClip * 2
+	const AbsLookX, AbsLookY, AbsLookZ = math.abs(LookX), math.abs(LookY), math.abs(LookZ)
 
-	const RightNX = -RightX + LookX * TanX :: number
-	const RightNY = -RightY + LookY * TanX :: number
-	const RightNZ = -RightZ + LookZ * TanX :: number
+	const LeftNX, LeftNY, LeftNZ = RightX + LookX * TanX, RightY + LookY * TanX, RightZ + LookZ * TanX
+	const AbsLeftNX, AbsLeftNY, AbsLeftNZ = math.abs(LeftNX), math.abs(LeftNY), math.abs(LeftNZ)
 
-	const BotNX = UpX + LookX * TanY :: number
-	const BotNY = UpY + LookY * TanY :: number
-	const BotNZ = UpZ + LookZ * TanY :: number
+	const RightNX, RightNY, RightNZ = -RightX + LookX * TanX, -RightY + LookY * TanX, -RightZ + LookZ * TanX
+	const AbsRightNX, AbsRightNY, AbsRightNZ = math.abs(RightNX), math.abs(RightNY), math.abs(RightNZ)
 
-	const TopNX = -UpX + LookX * TanY :: number
-	const TopNY = -UpY + LookY * TanY :: number
-	const TopNZ = -UpZ + LookZ * TanY :: number
+	const BotNX, BotNY, BotNZ = UpX + LookX * TanY, UpY + LookY * TanY, UpZ + LookZ * TanY
+	const AbsBotNX, AbsBotNY, AbsBotNZ = math.abs(BotNX), math.abs(BotNY), math.abs(BotNZ)
+
+	const TopNX, TopNY, TopNZ = -UpX + LookX * TanY, -UpY + LookY * TanY, -UpZ + LookZ * TanY
+	const AbsTopNX, AbsTopNY, AbsTopNZ = math.abs(TopNX), math.abs(TopNY), math.abs(TopNZ)
 
 	const NodeBuffer = State.NodeBuffer :: buffer
 	const StaticMembership = State.StaticMembership :: buffer
@@ -276,37 +313,62 @@ function RenderBVHHelper.QueryFrustumCandidates(State: RenderBVHState, OutCandid
 	if State.AllocatedNodeBytes > 0 then
 		local StackTop = 1 :: number
 		buffer.writeu32(Stack, 0, 0)
+		buffer.writeu32(Stack, 4, 63) -- 6-bit active plane mask (bits 0..5)
 
 		while StackTop > 0 do
 			StackTop -= 1
-			const NodeOff = buffer.readu32(Stack, StackTop * 4) :: number
-			const MinX = buffer.readf32(NodeBuffer, NodeOff) - OrigX :: number
-			const MinY = buffer.readf32(NodeBuffer, NodeOff + 4) - OrigY :: number
-			const MinZ = buffer.readf32(NodeBuffer, NodeOff + 8) - OrigZ :: number
-			const MaxX = buffer.readf32(NodeBuffer, NodeOff + 16) - OrigX :: number
-			const MaxY = buffer.readf32(NodeBuffer, NodeOff + 20) - OrigY :: number
-			const MaxZ = buffer.readf32(NodeBuffer, NodeOff + 24) - OrigZ :: number
+			const StackOff = StackTop * 8 :: number
+			const NodeOff = buffer.readu32(Stack, StackOff) :: number
+			local ActiveMask = buffer.readu32(Stack, StackOff + 4) :: number
 
-			-- Near plane: dot(P - Orig, Look) >= NearClip
-			if (if LookX >= 0 then MaxX else MinX) * LookX + (if LookY >= 0 then MaxY else MinY) * LookY + (if LookZ >= 0 then MaxZ else MinZ) * LookZ < NearClip then
-				continue
-			end
-			-- Far plane: dot(P - Orig, Look) <= FarClip (using n-vertex for -Look)
-			if (if LookX >= 0 then MinX else MaxX) * LookX + (if LookY >= 0 then MinY else MaxY) * LookY + (if LookZ >= 0 then MinZ else MaxZ) * LookZ > FarClip then
-				continue
-			end
-			-- Left, Right, Bottom, Top planes (p-vertex dot >= 0)
-			if (if LeftNX >= 0 then MaxX else MinX) * LeftNX + (if LeftNY >= 0 then MaxY else MinY) * LeftNY + (if LeftNZ >= 0 then MaxZ else MinZ) * LeftNZ < 0 then
-				continue
-			end
-			if (if RightNX >= 0 then MaxX else MinX) * RightNX + (if RightNY >= 0 then MaxY else MinY) * RightNY + (if RightNZ >= 0 then MaxZ else MinZ) * RightNZ < 0 then
-				continue
-			end
-			if (if BotNX >= 0 then MaxX else MinX) * BotNX + (if BotNY >= 0 then MaxY else MinY) * BotNY + (if BotNZ >= 0 then MaxZ else MinZ) * BotNZ < 0 then
-				continue
-			end
-			if (if TopNX >= 0 then MaxX else MinX) * TopNX + (if TopNY >= 0 then MaxY else MinY) * TopNY + (if TopNZ >= 0 then MaxZ else MinZ) * TopNZ < 0 then
-				continue
+			if ActiveMask ~= 0 then
+				const MinX = buffer.readf32(NodeBuffer, NodeOff) :: number
+				const MinY = buffer.readf32(NodeBuffer, NodeOff + 4) :: number
+				const MinZ = buffer.readf32(NodeBuffer, NodeOff + 8) :: number
+				const MaxX = buffer.readf32(NodeBuffer, NodeOff + 16) :: number
+				const MaxY = buffer.readf32(NodeBuffer, NodeOff + 20) :: number
+				const MaxZ = buffer.readf32(NodeBuffer, NodeOff + 24) :: number
+
+				const CX, CY, CZ = MinX + MaxX - TwoOrigX, MinY + MaxY - TwoOrigY, MinZ + MaxZ - TwoOrigZ
+				const EX, EY, EZ = MaxX - MinX, MaxY - MinY, MaxZ - MinZ
+
+				if bit32.btest(ActiveMask, 3) then
+					const DotL = CX * LookX + CY * LookY + CZ * LookZ :: number
+					const RadL = EX * AbsLookX + EY * AbsLookY + EZ * AbsLookZ :: number
+					if bit32.btest(ActiveMask, 1) then
+						if DotL + RadL < TwoNear then continue end
+						if DotL - RadL >= TwoNear then ActiveMask = bit32.band(ActiveMask, 62) end
+					end
+					if bit32.btest(ActiveMask, 2) then
+						if DotL - RadL > TwoFar then continue end
+						if DotL + RadL <= TwoFar then ActiveMask = bit32.band(ActiveMask, 61) end
+					end
+				end
+
+				if bit32.btest(ActiveMask, 4) then
+					const D = CX * LeftNX + CY * LeftNY + CZ * LeftNZ :: number
+					const R = EX * AbsLeftNX + EY * AbsLeftNY + EZ * AbsLeftNZ :: number
+					if D + R < 0 then continue end
+					if D - R >= 0 then ActiveMask = bit32.band(ActiveMask, 59) end
+				end
+				if bit32.btest(ActiveMask, 8) then
+					const D = CX * RightNX + CY * RightNY + CZ * RightNZ :: number
+					const R = EX * AbsRightNX + EY * AbsRightNY + EZ * AbsRightNZ :: number
+					if D + R < 0 then continue end
+					if D - R >= 0 then ActiveMask = bit32.band(ActiveMask, 55) end
+				end
+				if bit32.btest(ActiveMask, 16) then
+					const D = CX * BotNX + CY * BotNY + CZ * BotNZ :: number
+					const R = EX * AbsBotNX + EY * AbsBotNY + EZ * AbsBotNZ :: number
+					if D + R < 0 then continue end
+					if D - R >= 0 then ActiveMask = bit32.band(ActiveMask, 47) end
+				end
+				if bit32.btest(ActiveMask, 32) then
+					const D = CX * TopNX + CY * TopNY + CZ * TopNZ :: number
+					const R = EX * AbsTopNX + EY * AbsTopNY + EZ * AbsTopNZ :: number
+					if D + R < 0 then continue end
+					if D - R >= 0 then ActiveMask = bit32.band(ActiveMask, 31) end
+				end
 			end
 
 			const RightOff = buffer.readu32(NodeBuffer, NodeOff + 28) :: number
@@ -317,8 +379,11 @@ function RenderBVHHelper.QueryFrustumCandidates(State: RenderBVHState, OutCandid
 					CandidateCount += 1
 				end
 			elseif StackTop + 2 <= STACK_CAPACITY then
-				buffer.writeu32(Stack, StackTop * 4, buffer.readu32(NodeBuffer, NodeOff + 12))
-				buffer.writeu32(Stack, (StackTop + 1) * 4, RightOff)
+				const P0, P1 = StackTop * 8, (StackTop + 1) * 8
+				buffer.writeu32(Stack, P0, buffer.readu32(NodeBuffer, NodeOff + 12))
+				buffer.writeu32(Stack, P0 + 4, ActiveMask)
+				buffer.writeu32(Stack, P1, RightOff)
+				buffer.writeu32(Stack, P1 + 4, ActiveMask)
 				StackTop += 2
 			end
 		end

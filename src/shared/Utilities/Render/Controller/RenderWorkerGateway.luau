@@ -31,6 +31,7 @@ const DIRECTION_STRIDE = SystemsConfigs.ECSDirectionStride :: number
 const VISUAL_STRIDE = SystemsConfigs.ECSVisualStride :: number
 const PROPERTIES_STRIDE = SystemsConfigs.ECSPropertiesStride :: number
 const MAX_WORKER_SLOTS = SystemsConfigs.MaxWorkerSlots :: number
+const STAGE_CHUNK_BUCKET_ENTITIES = 64 :: number
 
 -- Tables --
 const StageChunkCounts = table.create(MAX_WORKER_SLOTS, 0) :: { number }
@@ -100,7 +101,7 @@ end
 	Binds `Controller` Actor message listeners for Pass-1 staged geometry and Pass-2 rendered bands.
 	@param BindWorkers boolean -- When false, returns an empty actor list without binding Actor listeners.
 	@param OnStageReturned (number, number, buffer, buffer, number, buffer, buffer, number, buffer, number) -> () -- Pass-1 chunk callback.
-	@param OnBandReturned (number, number, number, number?, number?) -> () -- Pass-2 band completion callback.
+	@param OnBandReturned (number, number, number, number?, number?, number?) -> () -- Pass-2 band completion callback.
 	@param GetActiveFrameAndImage () -> (number, EditableImage?) -- Accessor returning active frame ID and target EditableImage.
 	@return { Actor } -- Discovered parallel worker Actors (empty when BindWorkers is false).
 ]=]
@@ -112,7 +113,7 @@ function RenderWorkerGateway.InitializeWorkers(
 		TexTris: buffer, TexBounds: buffer, TexCount: number,
 		RowWorkDiff: buffer, StageElapsed: number
 	) -> (),
-	OnBandReturned: (FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, BandStartY: number?, BandEndY: number?) -> (),
+	OnBandReturned: (FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, BandStartY: number?, BandEndY: number?, WorkerIdx: number?) -> (),
 	GetActiveFrameAndImage: () -> (number, EditableImage?)
 ): { Actor }
 	if not BindWorkers then
@@ -143,7 +144,8 @@ function RenderWorkerGateway.InitializeWorkers(
 			BandEndY: number,
 			BandWidth: number,
 			WorkerComputeSeconds: number?,
-			WorkerUploadSeconds: number?
+			WorkerUploadSeconds: number?,
+			WorkerIdx: number?
 		)
 			const ActiveFrameId: number, ActiveImg: EditableImage? = GetActiveFrameAndImage()
 			if FrameId ~= ActiveFrameId then
@@ -157,7 +159,7 @@ function RenderWorkerGateway.InitializeWorkers(
 				ActiveImg:WritePixelsBuffer(Vector2.new(0, BandStartY), Vector2.new(BandWidth, BandHeight), BandPixelSlice)
 				UploadElapsed += os.clock() - UploadStart
 			end
-			OnBandReturned(FrameId, (WorkerComputeSeconds or 0) :: number, UploadElapsed, BandStartY, BandEndY)
+			OnBandReturned(FrameId, (WorkerComputeSeconds or 0) :: number, UploadElapsed, BandStartY, BandEndY, WorkerIdx)
 		end
 	)
 
@@ -229,13 +231,15 @@ function RenderWorkerGateway.DispatchStageChunks(
 		const VisBytes = ChunkCount * VISUAL_STRIDE :: number
 		const PropBytes = ChunkCount * PROPERTIES_STRIDE :: number
 
-		if CachedStageChunkCap[i] ~= ChunkCount then
-			CachedStageChunkCap[i] = ChunkCount
-			CachedPosSlices[i] = buffer.create(CompBytes)
-			CachedSizeSlices[i] = buffer.create(CompBytes)
-			CachedDirSlices[i] = buffer.create(DirBytes)
-			CachedVisSlices[i] = buffer.create(VisBytes)
-			CachedPropSlices[i] = buffer.create(PropBytes)
+		const BucketCount = ((ChunkCount + STAGE_CHUNK_BUCKET_ENTITIES - 1) // STAGE_CHUNK_BUCKET_ENTITIES) * STAGE_CHUNK_BUCKET_ENTITIES :: number
+		const PrevCap = CachedStageChunkCap[i] :: number
+		if PrevCap < ChunkCount or PrevCap > BucketCount * 2 then
+			CachedStageChunkCap[i] = BucketCount
+			CachedPosSlices[i] = buffer.create(BucketCount * COMPONENT_STRIDE)
+			CachedSizeSlices[i] = buffer.create(BucketCount * COMPONENT_STRIDE)
+			CachedDirSlices[i] = buffer.create(BucketCount * DIRECTION_STRIDE)
+			CachedVisSlices[i] = buffer.create(BucketCount * VISUAL_STRIDE)
+			CachedPropSlices[i] = buffer.create(BucketCount * PROPERTIES_STRIDE)
 		end
 		const PosSlice = CachedPosSlices[i]
 		const SizeSlice = CachedSizeSlices[i]
@@ -297,7 +301,8 @@ function RenderWorkerGateway.DispatchTileBands(
 			BandStarts[i],
 			BandEnds[i],
 			ActiveWidth,
-			ActiveHeight
+			ActiveHeight,
+			i
 		)
 	end
 end

@@ -83,5 +83,50 @@ return function()
 
 			ViewCulling.UpdateObserverFromVectors(0, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 70)
 		end)
+
+		it("should return exact visible candidates across branchless frustum planes and fully-contained subtrees", function()
+			const ObjectStorage = ECSMain.CreateStorage(false)
+			const RenderStorage = ECSMain.CreateStorage(false)
+
+			-- 16 parts tightly clustered well inside frustum (triggers full-subtree all-inside short-circuit)
+			for i = 0, 15 do
+				const Id = ObjectStorage.ECSData.RegisterEntity(true) :: number
+				const CompOff = (Id - 1) * COMPONENT_STRIDE :: number
+				const gx, gy = (i % 4) - 1.5, (i // 4) - 1.5
+				ObjectStorage.PositionData.CreateLayout(CompOff, gx * 3, gy * 3, -45)
+				ObjectStorage.DirectionsData.CreateLayout((Id - 1) * 36, 0, 0, -1, 0, 1, 0, 1, 0, 0)
+				ObjectStorage.SizeData.CreateLayout(CompOff, 2, 2, 2)
+				ObjectStorage.VisualData.CreateLayout((Id - 1) * 4, 120, 160, 200)
+				ObjectStorage.PropertiesData.CreateLayout((Id - 1) * PROPERTIES_STRIDE, true, true, true, 0)
+			end
+
+			-- 6 parts strictly outside each frustum plane (Left, Right, Bottom, Top, Near/Behind, Far)
+			const OutsideCoords = {
+				Vector3.new(-200, 0, -45),
+				Vector3.new(200, 0, -45),
+				Vector3.new(0, -200, -45),
+				Vector3.new(0, 200, -45),
+				Vector3.new(0, 0, 120),
+				Vector3.new(0, 0, -500),
+			}
+			for _, Pos: Vector3 in ipairs(OutsideCoords) do
+				const Id = ObjectStorage.ECSData.RegisterEntity(true) :: number
+				const CompOff = (Id - 1) * COMPONENT_STRIDE :: number
+				ObjectStorage.PositionData.CreateLayout(CompOff, Pos.X, Pos.Y, Pos.Z)
+				ObjectStorage.DirectionsData.CreateLayout((Id - 1) * 36, 0, 0, -1, 0, 1, 0, 1, 0, 0)
+				ObjectStorage.SizeData.CreateLayout(CompOff, 2, 2, 2)
+				ObjectStorage.VisualData.CreateLayout((Id - 1) * 4, 200, 80, 80)
+				ObjectStorage.PropertiesData.CreateLayout((Id - 1) * PROPERTIES_STRIDE, true, true, true, 0)
+			end
+
+			ViewCulling.UpdateObserverFromVectors(0, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 70)
+			const State = CleanerHelper.CreateCleanerState(ObjectStorage, RenderStorage)
+			const VisibleCount = CleanerHelper.SyncRenderStorage(State)
+			expect(VisibleCount).to.equal(16)
+
+			const CandCount = RenderBVHHelper.QueryFrustumCandidates(State.RenderBVH, State.CandidateIds)
+			expect(CandCount).to.equal(16)
+			ViewCulling.UpdateObserverFromVectors(0, 0, 0, 0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 70)
+		end)
 	end)
 end

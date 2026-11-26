@@ -2,8 +2,8 @@
 
 ## Classification & Domain Terminology
 - **Domain:** Real-Time Software 3D Rasterizer & Graphics Engine (Client-Sided)
-- **Subsystem:** BVH Frustum Culler, 2-Pass Parallel Actor Geometry & 2D `32×32` Tile-Based Rasterizer
-- **Raster Architecture:** Dual-Stream (`32B` untextured / `64B` textured, aligned) 2D `32×32` L1-Tile Rasterizer with Conservative Tile Hi-Z (`TileMinZ`/`TileMaxZ`) and Direct Per-Band `EditableImage:WritePixelsBuffer` Upload
+- **Subsystem:** Branchless BVH Frustum Culler, 2-Pass Parallel Actor Geometry & 2D Tile-Based Rasterizer (`RasterTileSize`, `36×36` default)
+- **Raster Architecture:** Dual-Stream (`32B` untextured / `64B` textured, aligned) 2D `RasterTileSize` (`36×36` default) L1-Tile Rasterizer with Reverse Head-Prepend Binning, Multi-Tile Gradient Setup Cache, Conservative + Lazy Diagonal Tile Hi-Z (`TileMinZ`/`TileMaxZ`), Dirty-Y Sky-Skip Partitioning, and Direct Per-Band `EditableImage:WritePixelsBuffer` Upload
 - **Clipping Model:** 6-Bit Outcode Masked 3D Camera-Space Sutherland-Hodgman Polygon Clipping
 
 ---
@@ -20,7 +20,7 @@
   - `ViewCulling.luau` — Frustum plane extraction, dominant-occluder prepass (`PrepassDominantOccluderCandidates`, `FilterCandidatesFrontToBack`), single-entity culling (`IsEntityCulled`), and observer codec re-exports from `ViewObserverCodec`.
   - `RenderMath.luau` — Camera-space OBB/vertex projection (`TransformShapeCameraVertices`), outcode-masked 3D polygon clipper (`ClipAndProjectFace` with `CameraFrame`/`ClipScratch` structs), and triangle batch submission.
   - `MathModule.luau` — Homogeneous raster math helpers, scanline triangle rasterizer, and 4x4 matrix/CFrame utilities.
-  - `TileRasterizerMath.luau` — Unified 2D `32×32` tile binner, 16-slot L1 pre-shaded texture ring cache (`GetShadedTexture`), hoisted untextured/textured rasterizers (`RasterizeUntexturedTile`, `RasterizeTexturedTile`, `DrawPreShadedSpan`), and conservative Tile Hi-Z (`RasterizeBandDual` via `BandRenderInput`, `SpanDrawInput`, `TileTriInput` structs).
+  - `TileRasterizerMath.luau` — Unified 2D `RasterTileSize` (`36×36` default) tile binner, 16-slot L1 pre-shaded texture ring cache (`GetShadedTexture`), hoisted untextured/textured rasterizers (`RasterizeUntexturedTile`, `RasterizeTexturedTile`, `DrawPreShadedSpan`), and conservative Tile Hi-Z (`RasterizeBandDual` via `BandRenderInput`, `SpanDrawInput`, `TileTriInput` structs).
   - `BufferHelper.luau`, `ViewObserverCodec.luau` — Preallocated clear templates, dirty-row helpers, and compact observer codec.
 - **Controller & Workers (`Controller/`, `Worker/`):**
   - `RenderWorkerGateway.luau` — Actor pool coordinator, display GUI/`EditableImage` creation, pass synchronization, and direct per-band `EditableImage:WritePixelsBuffer` upload (`DispatchStageChunks`, `DispatchTileBands`).
@@ -50,7 +50,7 @@ RenderECSStorage (visible, frustum-culled, front-to-back sorted entities)
    │
    ▼  [Raster Dispatch] RenderWorkerGateway.DispatchTileBands()
 ParallelWorker ("Execute Rendering") → TileRasterizerMath.RasterizeBandDual()
-   │  Bins triangles into 32×32 tiles → Hi-Z test → Untex/Tex tile raster → BandPixelBuf
+   │  Bins triangles into `RasterTileSize` tiles → Hi-Z test → Untex/Tex tile raster → BandPixelBuf
    │  task.synchronize() → TargetEditableImage:WritePixelsBuffer(...) directly in worker (0 pixel cross-VM copy)
    ▼  "Return Render Calculations" (scalar timings only) → Renderer (handleBandReturned)
 ```
@@ -61,7 +61,7 @@ ParallelWorker ("Execute Rendering") → TileRasterizerMath.RasterizeBandDual()
 
 ### Pass 2 — Band Partitioning, Tile Rasterization & Direct Worker Upload (`"Execute Rendering"`)
 1. `WorkerPartitionHelper.PartitionWorkerBands` assigns contiguous scanline bands `[BandStartY .. BandEndY]` across `ActorCount` workers, and `ScatterDualChunksToWorkers` scatters front-to-back dual-stream slices into per-worker buffers.
-2. Each worker runs `TileRasterizerMath.RasterizeBandDual` in parallel (`32×32` tile linked lists, conservative Tile Hi-Z, hoisted pre-shaded spans).
+2. Each worker runs `TileRasterizerMath.RasterizeBandDual` in parallel (`RasterTileSize` tile linked lists, conservative Tile Hi-Z, hoisted pre-shaded spans).
 3. After rasterizing its disjoint band into `CachedBandSlice`, each worker synchronizes briefly (`task.synchronize()`), calls `TargetEditableImage:WritePixelsBuffer` directly from its own buffer (eliminating the `~4 MB/frame` cross-VM pixel `SendMessage` copy), desynchronizes, and sends only compact scalar completion timings back to `Renderer`.
 
 ---
@@ -104,13 +104,12 @@ Hot-path pipelines pass pre-allocated, reusable typed contexts (`CameraFrame`, `
 `RendererCleaner` gates culling on `CleanerHelper.NeedsSync` (32-bit dirty-word scans), queries `RenderBVHHelper` for visible anchored/sleeping-unanchored candidates, subdivides oversized `Cube`/`Plane` bounds into frustum-culled temporary `RenderECSStorage` sub-parts, and sorts strictly **front-to-back (`ForwardZ - Radius` ascending)** via `CleanerHelper.SortAscendingByDepth`.
 
 ### 3. Untextured vs. Textured Cost & Texture Cache
-- **Untextured** triangles write a constant `PackedColor` `u32` (with a 4× unrolled loop on `FullCover` + `SkipZTest` + `SkipZWrite` tiles), take half the buffer stride (`32B` vs `64B`), and coalesce contiguous worker copies in `ScatterDualChunksToWorkers`.
-- **Textured** triangles compute UV slopes, run `DrawPreShadedSpan` in 16px (or 8px) perspective-correct `1/Z` chunks, and sample a `64×64` pre-shaded buffer from `TileRasterizerMath`'s **16-slot ring cache** (`GetShadedTexture`, keyed by `(ActiveTex, ShadeKey, TotalBytes)`).
-- Typically, untextured instances rasterize **~2.4× – 3.2× faster** than textured instances when working within the 16-slot texture cache, and up to **~6× faster** if distinct `(Texture, LitFaceShade)` combinations thrash the 16-slot cache.
+- **Untextured** triangles write a constant `PackedColor` `u32` (writing single-triangle opaque `FullCover` tiles directly into `BandPixelBuf` without copying through `TilePixelBuf`), take half the buffer stride (`32B` vs `64B`), and skip UV interpolation during polygon clipping.
+- **Textured** triangles precompute multi-tile `1/Z` and `UV/Z` plane gradients once per binned triangle, use a 4-corner bilinear fast path on shallow-perspective `FullCover` tiles (4 divisions per tile instead of 32), run hoisted 4×-unrolled spans, and sample a `64×64` pre-shaded buffer from `TileRasterizerMath`'s **16-slot clock-LRU cache** (`GetShadedTexture`, with inline SWAR shading for tiny partial cache misses to prevent 4,096-texel thrashing).
 
-### 4. Horizontal Band Partitioning & Sky-Band Considerations
-- `PartitionWorkerBands` assigns empty rows a small `BaseRowCost` (`TotalTriWork // (Height * EmptyRowWorkDivisor)`). When the top of the screen is empty sky, Worker 1 absorbs the sky rows plus a share of geometry below, giving Worker 1 a taller `BandHeight`, larger `ClearStripTemplate` copies, larger cross-Actor `SendMessage` payloads, and a larger `WritePixelsBuffer` upload.
-- `UpdateAdaptiveBandWeights` balances using `WorkerRasterCpuTimes` only (ignoring main-thread `WritePixelsBuffer` upload time), and empty sky rows cannot simply skip `WritePixelsBuffer` without tracking previous-frame dirty Y bounds to avoid ghosting.
+### 4. Horizontal Band Partitioning, Dirty-Y Sky Skip & Buffer Pooling
+- `PartitionWorkerBands` tracks previous-frame dirty Y bounds (`PrevDirtyMinY..PrevDirtyMaxY`) so unchanged top/bottom sky rows are skipped completely (eliminating redundant sky clears and `WritePixelsBuffer` uploads with zero ghosting), and snaps interior splits to `TILE_SIZE` multiples on tall viewports.
+- `ScatterDualChunksToWorkers` caches packed worker-range tags across Pass 1/Pass 2, coalesces contiguous runs for both untextured and textured streams, and reuses 4 KB-bucketed slice buffers; `ParallelWorker` maintains a 4-slot exact-size band buffer pool (matching `EditableImage:WritePixelsBuffer`'s exact-length contract) and lazy-allocates Pass-1 staging buffers.
 
 ### 5. Zero-Overhead Tunable Configuration (`src/shared/Configs/RenderConfig.luau`)
 All tunable capacities and heuristics are centralized in `RenderConfig.luau` (re-exported via `SystemsConfigs`) and cached once at module load into `const SCREAMING_SNAKE_CASE` bindings so hot loops incur zero runtime lookup overhead:

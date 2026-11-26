@@ -28,6 +28,7 @@ export type ShapeFace = {
 	V3ByteOffset: number,
 	Normal: vector,
 	PointOnFace: vector,
+	PlaneDist: number,
 	UAxisIndex: number,
 	VAxisIndex: number,
 }
@@ -71,6 +72,7 @@ local function createFace(
 		UAxisIndex, VAxisIndex = 3, 2
 	end
 
+	const PlaneDist = vector.dot(V0, OutwardNormal) :: number
 	if vector.dot(WindingCross, OutwardNormal) < 0 then
 		if Index3 then
 			return {
@@ -80,6 +82,7 @@ local function createFace(
 				V3ByteOffset = (Index1 - 1) * 12,
 				Normal = OutwardNormal,
 				PointOnFace = V0,
+				PlaneDist = PlaneDist,
 				UAxisIndex = UAxisIndex,
 				VAxisIndex = VAxisIndex,
 			}
@@ -91,6 +94,7 @@ local function createFace(
 			V3ByteOffset = -1,
 			Normal = OutwardNormal,
 			PointOnFace = V0,
+			PlaneDist = PlaneDist,
 			UAxisIndex = UAxisIndex,
 			VAxisIndex = VAxisIndex,
 		}
@@ -103,6 +107,7 @@ local function createFace(
 		V3ByteOffset = if Index3 then (Index3 - 1) * 12 else -1,
 		Normal = OutwardNormal,
 		PointOnFace = V0,
+		PlaneDist = PlaneDist,
 		UAxisIndex = UAxisIndex,
 		VAxisIndex = VAxisIndex,
 	}

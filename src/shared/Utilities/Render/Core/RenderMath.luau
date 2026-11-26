@@ -21,14 +21,15 @@ const NEAR_CLIP = SystemsConfigs.RenderNearClip :: number
 const FAR_CLIP = SystemsConfigs.RenderFarClip :: number
 const GUARD_BAND_SCALE = SystemsConfigs.GuardBandScale :: number
 const BUFFER_LAYOUT_SIZE = SystemsConfigs.RenderBufferLayoutSize :: number
-const PLANE_NEAR = vector.create(0, 0, 1)
-const PLANE_FAR = vector.create(0, 0, -1)
 
 export type CameraFrame = {
 	Pos: vector,
 	Right: vector,
 	Up: vector,
 	Look: vector,
+	CamColX: vector?,
+	CamColY: vector?,
+	CamColZ: vector?,
 	FocalLength: number,
 	GuardBandX: number,
 	GuardBandY: number,
@@ -80,6 +81,129 @@ local function writeProjectedVertex(
 	buffer.writef32(OutBuf, Offset + 16, V)
 end
 
+local function writeProjectedPosOnly(
+	OutBuf: buffer,
+	Offset: number,
+	X: number, Y: number, InvZ: number,
+	FocalLength: number, HalfW: number, HalfH: number
+)
+	const Scale = InvZ * FocalLength :: number
+	buffer.writef32(OutBuf, Offset, math.floor(X * Scale + HalfW))
+	buffer.writef32(OutBuf, Offset + 4, math.floor(-Y * Scale + HalfH))
+	buffer.writef32(OutBuf, Offset + 8, InvZ)
+end
+
+-- PlaneKind: 1=Near (Z-Near), 2=Far (Far-Z), 3=Left (X+G*Z), 4=Right (G*Z-X), 5=Bot (Y+G*Z), 6=Top (G*Z-Y)
+local function clipPlaneXYZ(
+	Input: buffer, InputCount: number, Output: buffer,
+	PlaneKind: number, Param: number
+): number
+	if InputCount == 0 then return 0 end
+	local OutputCount = 0 :: number
+	const LastOff = (InputCount - 1) * 12 :: number
+	local PrevX = buffer.readf32(Input, LastOff) :: number
+	local PrevY = buffer.readf32(Input, LastOff + 4) :: number
+	local PrevZ = buffer.readf32(Input, LastOff + 8) :: number
+	local PrevDist = if PlaneKind == 1 then (PrevZ - Param)
+		elseif PlaneKind == 2 then (Param - PrevZ)
+		elseif PlaneKind == 3 then (PrevX + PrevZ * Param)
+		elseif PlaneKind == 4 then (PrevZ * Param - PrevX)
+		elseif PlaneKind == 5 then (PrevY + PrevZ * Param)
+		else (PrevZ * Param - PrevY) :: number
+
+	for i = 0, InputCount - 1 do
+		const ReadOff = i * 12 :: number
+		const CurX = buffer.readf32(Input, ReadOff) :: number
+		const CurY = buffer.readf32(Input, ReadOff + 4) :: number
+		const CurZ = buffer.readf32(Input, ReadOff + 8) :: number
+		const CurDist = if PlaneKind == 1 then (CurZ - Param)
+			elseif PlaneKind == 2 then (Param - CurZ)
+			elseif PlaneKind == 3 then (CurX + CurZ * Param)
+			elseif PlaneKind == 4 then (CurZ * Param - CurX)
+			elseif PlaneKind == 5 then (CurY + CurZ * Param)
+			else (CurZ * Param - CurY) :: number
+		const PrevIn = PrevDist >= 0 :: boolean
+		const CurIn = CurDist >= 0 :: boolean
+
+		if PrevIn ~= CurIn then
+			const T = PrevDist / (PrevDist - CurDist) :: number
+			const WriteOff = OutputCount * 12 :: number
+			buffer.writef32(Output, WriteOff, PrevX + (CurX - PrevX) * T)
+			buffer.writef32(Output, WriteOff + 4, PrevY + (CurY - PrevY) * T)
+			buffer.writef32(Output, WriteOff + 8, PrevZ + (CurZ - PrevZ) * T)
+			OutputCount += 1
+		end
+		if CurIn then
+			const WriteOff = OutputCount * 12 :: number
+			buffer.writef32(Output, WriteOff, CurX)
+			buffer.writef32(Output, WriteOff + 4, CurY)
+			buffer.writef32(Output, WriteOff + 8, CurZ)
+			OutputCount += 1
+		end
+		PrevX, PrevY, PrevZ, PrevDist = CurX, CurY, CurZ, CurDist
+	end
+	return OutputCount
+end
+
+local function clipPlaneXYZUV(
+	Input: buffer, InputCount: number, Output: buffer,
+	PlaneKind: number, Param: number
+): number
+	if InputCount == 0 then return 0 end
+	local OutputCount = 0 :: number
+	const LastOff = (InputCount - 1) * 24 :: number
+	local PrevX = buffer.readf32(Input, LastOff) :: number
+	local PrevY = buffer.readf32(Input, LastOff + 4) :: number
+	local PrevZ = buffer.readf32(Input, LastOff + 8) :: number
+	local PrevU = buffer.readf32(Input, LastOff + 12) :: number
+	local PrevV = buffer.readf32(Input, LastOff + 16) :: number
+	local PrevDist = if PlaneKind == 1 then (PrevZ - Param)
+		elseif PlaneKind == 2 then (Param - PrevZ)
+		elseif PlaneKind == 3 then (PrevX + PrevZ * Param)
+		elseif PlaneKind == 4 then (PrevZ * Param - PrevX)
+		elseif PlaneKind == 5 then (PrevY + PrevZ * Param)
+		else (PrevZ * Param - PrevY) :: number
+
+	for i = 0, InputCount - 1 do
+		const ReadOff = i * 24 :: number
+		const CurX = buffer.readf32(Input, ReadOff) :: number
+		const CurY = buffer.readf32(Input, ReadOff + 4) :: number
+		const CurZ = buffer.readf32(Input, ReadOff + 8) :: number
+		const CurU = buffer.readf32(Input, ReadOff + 12) :: number
+		const CurV = buffer.readf32(Input, ReadOff + 16) :: number
+		const CurDist = if PlaneKind == 1 then (CurZ - Param)
+			elseif PlaneKind == 2 then (Param - CurZ)
+			elseif PlaneKind == 3 then (CurX + CurZ * Param)
+			elseif PlaneKind == 4 then (CurZ * Param - CurX)
+			elseif PlaneKind == 5 then (CurY + CurZ * Param)
+			else (CurZ * Param - CurY) :: number
+		const PrevIn = PrevDist >= 0 :: boolean
+		const CurIn = CurDist >= 0 :: boolean
+
+		if PrevIn ~= CurIn then
+			const T = PrevDist / (PrevDist - CurDist) :: number
+			const WriteOff = OutputCount * 24 :: number
+			buffer.writef32(Output, WriteOff, PrevX + (CurX - PrevX) * T)
+			buffer.writef32(Output, WriteOff + 4, PrevY + (CurY - PrevY) * T)
+			buffer.writef32(Output, WriteOff + 8, PrevZ + (CurZ - PrevZ) * T)
+			buffer.writef32(Output, WriteOff + 12, PrevU + (CurU - PrevU) * T)
+			buffer.writef32(Output, WriteOff + 16, PrevV + (CurV - PrevV) * T)
+			OutputCount += 1
+		end
+		if CurIn then
+			const WriteOff = OutputCount * 24 :: number
+			buffer.writef32(Output, WriteOff, CurX)
+			buffer.writef32(Output, WriteOff + 4, CurY)
+			buffer.writef32(Output, WriteOff + 8, CurZ)
+			buffer.writef32(Output, WriteOff + 12, CurU)
+			buffer.writef32(Output, WriteOff + 16, CurV)
+			OutputCount += 1
+		end
+		PrevX, PrevY, PrevZ, PrevU, PrevV, PrevDist = CurX, CurY, CurZ, CurU, CurV, CurDist
+	end
+	return OutputCount
+end
+
 -- Functions --
 -- ============================================================================
 -- 1. CAMERA-SPACE OBB TRANSFORM, PROJECTION & OUTCODE POLYGON CLIPPING
@@ -88,6 +212,25 @@ end
 --[=[
 	Transforms an arbitrary shape's unit local vertices into camera space, computes local camera/sun vectors,
 	and returns AllInside = true when the entire OBB lies strictly inside Near/Far and GuardBandX/Y.
+	@param PositionBuffer buffer -- ECS Position buffer.
+	@param DirectionsBuffer buffer -- ECS Directions buffer.
+	@param SizeBuffer buffer -- ECS Size buffer.
+	@param ComponentOffset number -- Byte offset into PositionBuffer and SizeBuffer.
+	@param DirectionOffset number -- Byte offset into DirectionsBuffer.
+	@param LocalVertices { vector } -- Unit shape local vertex positions.
+	@param VertexCount number -- Number of vertices to transform.
+	@param CameraVertices buffer -- Output camera-space vertex buffer (`12B` stride).
+	@param CamPos vector -- Camera world position.
+	@param CamRight vector -- Camera unit right basis vector.
+	@param CamUp vector -- Camera unit up basis vector.
+	@param CamLook vector -- Camera unit forward basis vector.
+	@param SunVec vector -- Normalized sun light direction vector.
+	@param GuardBandX number? -- Optional horizontal frustum guardband slope.
+	@param GuardBandY number? -- Optional vertical frustum guardband slope.
+	@param ProjOutBuf buffer? -- Optional fused screen-space output buffer when AllInside is true.
+	@param FocalLength number? -- Optional camera focal length in pixels.
+	@param HalfW number? -- Optional half viewport width in pixels.
+	@param HalfH number? -- Optional half viewport height in pixels.
 	@return (boolean, vector, vector, vector, boolean) -- (IsVisible, LocalCameraPos, HalfSize, LocalSun, AllInside).
 ]=]
 function RenderMath.TransformShapeCameraVertices(
@@ -105,7 +248,11 @@ function RenderMath.TransformShapeCameraVertices(
 	CamLook: vector,
 	SunVec: vector,
 	GuardBandX: number?,
-	GuardBandY: number?
+	GuardBandY: number?,
+	ProjOutBuf: buffer?,
+	FocalLength: number?,
+	HalfW: number?,
+	HalfH: number?
 ): (boolean, vector, vector, vector, boolean)
 	const PartPosition = vector.create(
 		buffer.readf32(PositionBuffer, ComponentOffset),
@@ -173,6 +320,13 @@ function RenderMath.TransformShapeCameraVertices(
 			return false, vector.zero, vector.zero, vector.zero, false
 		end
 
+		if FocalLength ~= nil and MinDepthZ >= NEAR_CLIP then
+			const SubPixelLimit = 0.25 * MinDepthZ :: number
+			if ExtentX * FocalLength < SubPixelLimit and ExtentY * FocalLength < SubPixelLimit then
+				return false, vector.zero, vector.zero, vector.zero, false
+			end
+		end
+
 		if
 			MinDepthZ >= NEAR_CLIP
 			and MaxDepthZ <= FAR_CLIP
@@ -183,16 +337,32 @@ function RenderMath.TransformShapeCameraVertices(
 		end
 	end
 
-	for VertexIndex = 1, VertexCount do
-		const LocalVertex = LocalVertices[VertexIndex]
-		const VertexOffset = (VertexIndex - 1) * 12 :: number
-		const CamV = CameraSpaceCenter
-			+ CameraSpaceRightAxis * LocalVertex.x
-			+ CameraSpaceUpAxis * LocalVertex.y
-			+ CameraSpaceLookAxis * LocalVertex.z
-		buffer.writef32(CameraVertices, VertexOffset, CamV.x)
-		buffer.writef32(CameraVertices, VertexOffset + 4, CamV.y)
-		buffer.writef32(CameraVertices, VertexOffset + 8, CamV.z)
+	if AllInside and ProjOutBuf ~= nil and FocalLength ~= nil and HalfW ~= nil and HalfH ~= nil then
+		for VertexIndex = 1, VertexCount do
+			const LocalVertex = LocalVertices[VertexIndex]
+			const VertexOffset = (VertexIndex - 1) * 12 :: number
+			const CamV = CameraSpaceCenter
+				+ CameraSpaceRightAxis * LocalVertex.x
+				+ CameraSpaceUpAxis * LocalVertex.y
+				+ CameraSpaceLookAxis * LocalVertex.z
+			const IZ = 1 / CamV.z :: number
+			const Sc = IZ * FocalLength :: number
+			buffer.writef32(ProjOutBuf, VertexOffset, math.floor(CamV.x * Sc + HalfW))
+			buffer.writef32(ProjOutBuf, VertexOffset + 4, math.floor(-CamV.y * Sc + HalfH))
+			buffer.writef32(ProjOutBuf, VertexOffset + 8, IZ)
+		end
+	else
+		for VertexIndex = 1, VertexCount do
+			const LocalVertex = LocalVertices[VertexIndex]
+			const VertexOffset = (VertexIndex - 1) * 12 :: number
+			const CamV = CameraSpaceCenter
+				+ CameraSpaceRightAxis * LocalVertex.x
+				+ CameraSpaceUpAxis * LocalVertex.y
+				+ CameraSpaceLookAxis * LocalVertex.z
+			buffer.writef32(CameraVertices, VertexOffset, CamV.x)
+			buffer.writef32(CameraVertices, VertexOffset + 4, CamV.y)
+			buffer.writef32(CameraVertices, VertexOffset + 8, CamV.z)
+		end
 	end
 
 	const LocalCameraPos = vector.create(
@@ -230,13 +400,15 @@ end
 	@param V3Off number -- Byte offset of vertex 3 (`-1` for triangles).
 	@param ScaleU number -- Horizontal texture tile scale.
 	@param ScaleV number -- Vertical texture tile scale.
+	@param SkipUV boolean? -- When true, omits UV clipping and interpolation for untextured faces.
 	@return number -- Total projected vertex count (`0` if trivially rejected/clipped out).
 ]=]
 function RenderMath.ClipAndProjectFace(
 	Scratch: ClipScratch,
 	Cam: CameraFrame,
 	V0Off: number, V1Off: number, V2Off: number, V3Off: number,
-	ScaleU: number, ScaleV: number
+	ScaleU: number, ScaleV: number,
+	SkipUV: boolean?
 ): number
 	const CamVerts = Scratch.ScreenVertices
 	const ProjVerts = Scratch.ProjectedVertices
@@ -246,6 +418,7 @@ function RenderMath.ClipAndProjectFace(
 	const GuardX, GuardY = Cam.GuardBandX, Cam.GuardBandY
 	const HalfW, HalfH = Cam.HalfWidth, Cam.HalfHeight
 	const IsQuad = (V3Off >= 0) :: boolean
+	const NoUV = (SkipUV == true) :: boolean
 
 	const X0, Y0, Z0 = buffer.readf32(CamVerts, V0Off), buffer.readf32(CamVerts, V0Off + 4), buffer.readf32(CamVerts, V0Off + 8)
 	const X1, Y1, Z1 = buffer.readf32(CamVerts, V1Off), buffer.readf32(CamVerts, V1Off + 4), buffer.readf32(CamVerts, V1Off + 8)
@@ -266,6 +439,70 @@ function RenderMath.ClipAndProjectFace(
 	end
 	if AndMask ~= 0 then
 		return 0
+	end
+
+	if NoUV then
+		if UnionMask == 0 then
+			writeProjectedPosOnly(ProjVerts, 0, X0, Y0, 1 / Z0, Focal, HalfW, HalfH)
+			writeProjectedPosOnly(ProjVerts, 24, X1, Y1, 1 / Z1, Focal, HalfW, HalfH)
+			writeProjectedPosOnly(ProjVerts, 48, X2, Y2, 1 / Z2, Focal, HalfW, HalfH)
+			if IsQuad then
+				writeProjectedPosOnly(ProjVerts, 72, X3, Y3, 1 / Z3, Focal, HalfW, HalfH)
+				return 4
+			end
+			return 3
+		end
+
+		buffer.writef32(ClipA, 0, X0); buffer.writef32(ClipA, 4, Y0); buffer.writef32(ClipA, 8, Z0)
+		buffer.writef32(ClipA, 12, X1); buffer.writef32(ClipA, 16, Y1); buffer.writef32(ClipA, 20, Z1)
+		buffer.writef32(ClipA, 24, X2); buffer.writef32(ClipA, 28, Y2); buffer.writef32(ClipA, 32, Z2)
+		local Count = 3 :: number
+		if IsQuad then
+			buffer.writef32(ClipA, 36, X3); buffer.writef32(ClipA, 40, Y3); buffer.writef32(ClipA, 44, Z3)
+			Count = 4
+		end
+
+		local Src, Dst = ClipA, ClipB
+		if bit32.btest(UnionMask, 1) then
+			Count = clipPlaneXYZ(Src, Count, Dst, 1, NEAR_CLIP)
+			if Count < 3 then return 0 end
+			Src, Dst = Dst, Src
+		end
+		if bit32.btest(UnionMask, 2) then
+			Count = clipPlaneXYZ(Src, Count, Dst, 2, FAR_CLIP)
+			if Count < 3 then return 0 end
+			Src, Dst = Dst, Src
+		end
+		if bit32.btest(UnionMask, 4) then
+			Count = clipPlaneXYZ(Src, Count, Dst, 3, GuardX)
+			if Count < 3 then return 0 end
+			Src, Dst = Dst, Src
+		end
+		if bit32.btest(UnionMask, 8) then
+			Count = clipPlaneXYZ(Src, Count, Dst, 4, GuardX)
+			if Count < 3 then return 0 end
+			Src, Dst = Dst, Src
+		end
+		if bit32.btest(UnionMask, 16) then
+			Count = clipPlaneXYZ(Src, Count, Dst, 5, GuardY)
+			if Count < 3 then return 0 end
+			Src, Dst = Dst, Src
+		end
+		if bit32.btest(UnionMask, 32) then
+			Count = clipPlaneXYZ(Src, Count, Dst, 6, GuardY)
+			if Count < 3 then return 0 end
+			Src, Dst = Dst, Src
+		end
+
+		for i = 0, Count - 1 do
+			const SOff = i * 12 :: number
+			writeProjectedPosOnly(
+				ProjVerts, i * 24,
+				buffer.readf32(Src, SOff), buffer.readf32(Src, SOff + 4), 1 / buffer.readf32(Src, SOff + 8),
+				Focal, HalfW, HalfH
+			)
+		end
+		return Count
 	end
 
 	const U2, V2 = ScaleU, if IsQuad then 0 else ScaleV
@@ -289,37 +526,36 @@ function RenderMath.ClipAndProjectFace(
 		Count = 4
 	end
 
-	const ClipUV = MathModule.ClipPolygonUV
 	local Src = ClipA :: buffer
 	local Dst = ClipB :: buffer
 
 	if bit32.btest(UnionMask, 1) then
-		Count = ClipUV(Src, Count, Dst, PLANE_NEAR, -NEAR_CLIP)
+		Count = clipPlaneXYZUV(Src, Count, Dst, 1, NEAR_CLIP)
 		if Count < 3 then return 0 end
 		Src, Dst = Dst, Src
 	end
 	if bit32.btest(UnionMask, 2) then
-		Count = ClipUV(Src, Count, Dst, PLANE_FAR, FAR_CLIP)
+		Count = clipPlaneXYZUV(Src, Count, Dst, 2, FAR_CLIP)
 		if Count < 3 then return 0 end
 		Src, Dst = Dst, Src
 	end
 	if bit32.btest(UnionMask, 4) then
-		Count = ClipUV(Src, Count, Dst, Cam.PlaneLeft, 0)
+		Count = clipPlaneXYZUV(Src, Count, Dst, 3, GuardX)
 		if Count < 3 then return 0 end
 		Src, Dst = Dst, Src
 	end
 	if bit32.btest(UnionMask, 8) then
-		Count = ClipUV(Src, Count, Dst, Cam.PlaneRight, 0)
+		Count = clipPlaneXYZUV(Src, Count, Dst, 4, GuardX)
 		if Count < 3 then return 0 end
 		Src, Dst = Dst, Src
 	end
 	if bit32.btest(UnionMask, 16) then
-		Count = ClipUV(Src, Count, Dst, Cam.PlaneBottom, 0)
+		Count = clipPlaneXYZUV(Src, Count, Dst, 5, GuardY)
 		if Count < 3 then return 0 end
 		Src, Dst = Dst, Src
 	end
 	if bit32.btest(UnionMask, 32) then
-		Count = ClipUV(Src, Count, Dst, Cam.PlaneTop, 0)
+		Count = clipPlaneXYZUV(Src, Count, Dst, 6, GuardY)
 		if Count < 3 then return 0 end
 		Src, Dst = Dst, Src
 	end
@@ -338,6 +574,17 @@ end
 
 --[=[
 	Iterates and rasterizes a legacy packed batch of triangles (used by WorkerPartition/RenderTexture specs).
+	@param RenderBuffer buffer -- Packed textured triangle batch buffer (`64B` stride).
+	@param ByteCount number -- Total valid bytes in RenderBuffer.
+	@param TextureBuffers { [number]: buffer } -- Map of TextureId to RGBA texel buffers.
+	@param TextureWidth number -- Texture width in texels.
+	@param TextureHeight number -- Texture height in texels.
+	@param WIDTH number -- Target viewport width in pixels.
+	@param HEIGHT number -- Target viewport height in pixels.
+	@param PixelBuffer buffer -- Target RGBA pixel buffer.
+	@param ZBuffer buffer -- Target F32 inverse-depth Z-buffer.
+	@param BandStartY number? -- Optional inclusive starting scanline Y clamp.
+	@param BandEndY number? -- Optional inclusive ending scanline Y clamp.
 	@return (number, number) -- Modified scanline row range (DirtyMinY, DirtyMaxY).
 ]=]
 function RenderMath.DrawTriangleBatch(

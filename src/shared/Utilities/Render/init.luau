@@ -85,6 +85,8 @@ export type RenderObject = {
 	CurrentFrame: number,
 	ActiveFrameWidth: number,
 	ActiveFrameHeight: number,
+	PrevDirtyMinY: number,
+	PrevDirtyMaxY: number,
 	FrameInFlight: boolean,
 	LastDispatchClock: number,
 	LastGatherCpuTime: number,
@@ -143,6 +145,8 @@ local function resizeRenderer(self: RenderObject, NewWidth: number, NewHeight: n
 	self.ImageSize = Vector2.new(ClampedWidth, ClampedHeight)
 	self.CachedProjWidth = -1
 	self.CachedProjHeight = -1
+	self.PrevDirtyMinY = 0
+	self.PrevDirtyMaxY = ClampedHeight - 1
 	buffer.fill(self.RowWorkDiff, 0, 0, (ClampedHeight + 1) * 4)
 end
 
@@ -203,9 +207,12 @@ local function handleStageChunkReturned(
 	const WorkerCount = #WorkerActors
 	const BandStarts: { number }, BandEnds: { number } = self.BandStarts, self.BandEnds
 
-	WorkerPartitionHelper.PartitionWorkerBands(
-		MasterDiff, self.CumulativeWork, self.RowToWorker, ActiveHeight, WorkerCount, BandStarts, BandEnds, self.WorkerBandWeights
+	const CurMinY: number, CurMaxY: number = WorkerPartitionHelper.PartitionWorkerBands(
+		MasterDiff, self.CumulativeWork, self.RowToWorker, ActiveHeight, WorkerCount, BandStarts, BandEnds,
+		self.WorkerBandWeights, self.PrevDirtyMinY, self.PrevDirtyMaxY, true
 	)
+	self.PrevDirtyMinY = CurMinY
+	self.PrevDirtyMaxY = CurMaxY
 	const ScatterReq = self.ScatterReq
 	ScatterReq.ChunkCount = self.ExpectedStageChunks
 	ScatterReq.ActiveHeight = ActiveHeight
@@ -227,17 +234,20 @@ local function handleBandReturned(
 	WorkerCpuTime: number,
 	UploadCpuTime: number,
 	BandStartY: number?,
-	BandEndY: number?
+	BandEndY: number?,
+	WorkerIdx: number?
 )
 	if WorkerCpuTime > self.MaxWorkerCpuTime then
 		self.MaxWorkerCpuTime = WorkerCpuTime
 	end
-	if BandStartY ~= nil then
+	if WorkerIdx ~= nil and WorkerIdx >= 1 and WorkerIdx <= self.ExpectedWorkers then
+		self.WorkerRasterCpuTimes[WorkerIdx] = WorkerCpuTime
+	elseif BandStartY ~= nil then
 		const Starts: { number }, Ends: { number }, RasterTimes: { number } =
 			self.BandStarts, self.BandEnds, self.WorkerRasterCpuTimes
-		for WorkerIdx = 1, self.ExpectedWorkers do
-			if Starts[WorkerIdx] == BandStartY and Ends[WorkerIdx] == BandEndY then
-				RasterTimes[WorkerIdx] = WorkerCpuTime
+		for Idx = 1, self.ExpectedWorkers do
+			if Starts[Idx] == BandStartY and Ends[Idx] == BandEndY then
+				RasterTimes[Idx] = WorkerCpuTime
 				break
 			end
 		end
@@ -320,6 +330,9 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 			Right = vector.create(1, 0, 0),
 			Up = vector.create(0, 1, 0),
 			Look = vector.create(0, 0, -1),
+			CamColX = vector.create(1, 0, 0),
+			CamColY = vector.create(0, 1, 0),
+			CamColZ = vector.create(0, 0, -1),
 			FocalLength = 0,
 			GuardBandX = 0,
 			GuardBandY = 0,
@@ -349,6 +362,8 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 		CurrentFrame = 0,
 		ActiveFrameWidth = Width,
 		ActiveFrameHeight = Height,
+		PrevDirtyMinY = 0,
+		PrevDirtyMaxY = Height - 1,
 		FrameInFlight = false,
 		LastDispatchClock = 0,
 		LastGatherCpuTime = 0,
@@ -452,8 +467,8 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 				ChunkRowDiff, StageElapsed
 			)
 		end,
-		function(FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, BandStartY: number?, BandEndY: number?)
-			handleBandReturned(self, FrameId, WorkerCpuTime, UploadCpuTime, BandStartY, BandEndY)
+		function(FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, BandStartY: number?, BandEndY: number?, WorkerIdx: number?)
+			handleBandReturned(self, FrameId, WorkerCpuTime, UploadCpuTime, BandStartY, BandEndY, WorkerIdx)
 		end,
 		function(): (number, EditableImage?)
 			return self.CurrentFrame, self.EditableImage
@@ -484,10 +499,14 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 	end
 
 	const NowClock = os.clock() :: number
-	if self.FrameInFlight and (NowClock - self.LastDispatchClock) < FRAME_IN_FLIGHT_TIMEOUT then
-		return false
+	if self.FrameInFlight then
+		if (NowClock - self.LastDispatchClock) < FRAME_IN_FLIGHT_TIMEOUT then
+			return false
+		end
+		self.FrameInFlight = false
+		self.PrevDirtyMinY = 0
+		self.PrevDirtyMaxY = self.Height - 1
 	end
-	self.FrameInFlight = false
 
 	syncAdaptiveResolution(self)
 
@@ -545,9 +564,23 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 	const EntityCount = Storage.ECSData.GetCounts().EntityECSCount :: number
 	if EntityCount <= 0 then
 		const ActiveImg = self.EditableImage
-		if ActiveImg then
-			ActiveImg:WritePixelsBuffer(Vector2.zero, self.ImageSize, BufferHelper.EnsureClearTemplate(Width * Height * 4))
+		if ActiveImg and self.PrevDirtyMinY <= self.PrevDirtyMaxY then
+			const ClearMinY = math.max(0, self.PrevDirtyMinY) :: number
+			const ClearMaxY = math.min(Height - 1, self.PrevDirtyMaxY) :: number
+			const ClearRows = ClearMaxY - ClearMinY + 1 :: number
+			if ClearRows > 0 then
+				const ClearBytes = Width * ClearRows * 4 :: number
+				const Template = BufferHelper.EnsureClearTemplate(ClearBytes)
+				local ClearSlice = Template :: buffer
+				if buffer.len(Template) ~= ClearBytes then
+					ClearSlice = buffer.create(ClearBytes)
+					buffer.copy(ClearSlice, 0, Template, 0, ClearBytes)
+				end
+				ActiveImg:WritePixelsBuffer(Vector2.new(0, ClearMinY), Vector2.new(Width, ClearRows), ClearSlice)
+			end
 		end
+		self.PrevDirtyMinY = Height
+		self.PrevDirtyMaxY = -1
 		const ActiveLabel = self.ImageLabel
 		if ActiveLabel and ActiveLabel.ImageRectSize ~= self.ImageSize then
 			ActiveLabel.ImageRectOffset = Vector2.zero
@@ -575,9 +608,12 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 
 		const DispatchStart = os.clock() :: number
 		const BandStarts: { number }, BandEnds: { number } = self.BandStarts, self.BandEnds
-		WorkerPartitionHelper.PartitionWorkerBands(
-			self.RowWorkDiff, self.CumulativeWork, self.RowToWorker, Height, ExpectedWorkers, BandStarts, BandEnds, self.WorkerBandWeights
+		const CurMinY: number, CurMaxY: number = WorkerPartitionHelper.PartitionWorkerBands(
+			self.RowWorkDiff, self.CumulativeWork, self.RowToWorker, Height, ExpectedWorkers, BandStarts, BandEnds,
+			self.WorkerBandWeights, self.PrevDirtyMinY, self.PrevDirtyMaxY, true
 		)
+		self.PrevDirtyMinY = CurMinY
+		self.PrevDirtyMaxY = CurMaxY
 		const ScatterReq = self.ScatterReq
 		ScatterReq.ChunkCount = 1
 		ScatterReq.ActiveHeight = Height

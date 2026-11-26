@@ -37,7 +37,7 @@ RenderConfig.FrameInFlightTimeout = 0.25 :: number
 
 -- Worker Pool, Staging & Buffer Capacities --
 
-RenderConfig.ActorCount = 6 :: number
+RenderConfig.ActorCount = 7 :: number
 -- Number of parallel worker Actors spawned to stage geometry and rasterize tile bands.
 
 RenderConfig.MaxWorkerSlots = 16 :: number
@@ -81,19 +81,19 @@ RenderConfig.MaxShapeVertices = 64 :: number
 
 -- 2D Tile Rasterizer & Span Perspective Settings --
 
-RenderConfig.RasterTileSize = 32 :: number
+RenderConfig.RasterTileSize = 36 :: number
 -- Square 2D tile dimension in pixels for L1-cache-resident tile binning and conservative Hi-Z rejection.
 
 RenderConfig.MaxTileBinEntries = 262144 :: number
 -- Capacity of the per-worker flat tile-bin linked-list buffers (BinTriRef and BinNext).
 
-RenderConfig.SpanFarSubdivisionPixels = 16 :: number
+RenderConfig.SpanFarSubdivisionPixels = 24 :: number
 -- Coarse affine sub-span length in pixels for perspective-correct textured scanlines with shallow 1/Z slope.
 
-RenderConfig.SpanNearSubdivisionPixels = 8 :: number
+RenderConfig.SpanNearSubdivisionPixels = 12 :: number
 -- Fine affine sub-span length in pixels for perspective-correct textured scanlines with steep 1/Z slope.
 
-RenderConfig.SpanPerspectiveSlopeThreshold = 0.15 :: number
+RenderConfig.SpanPerspectiveSlopeThreshold = 0.22 :: number
 -- Relative 1/Z delta threshold across SpanFarSubdivisionPixels that switches to SpanNearSubdivisionPixels.
 
 -- Worker Band Partitioning & Load-Balancing Heuristics --
@@ -104,28 +104,28 @@ RenderConfig.StageWeightedMinEntities = 9 :: number
 RenderConfig.StageFirstWorkerShare = 0.30 :: number
 -- Fraction of front-most sorted entities assigned to Worker 1 during 3-worker Pass-1 staging.
 
-RenderConfig.ParallelStageEntityThreshold = 2000 :: number
+RenderConfig.ParallelStageEntityThreshold = 750 :: number
 -- Minimum visible entity count before Pass-1 geometry staging fans out across worker Actors (below this, Controller stages in a single pass with zero cross-VM Pass-1 copies).
 
 RenderConfig.UntexturedRowSpanWeight = 1 :: number
 -- Multiplier applied to triangle HalfSpan when estimating per-row untextured rasterization cost.
 
-RenderConfig.UntexturedRowBaseCost = 28 :: number
+RenderConfig.UntexturedRowBaseCost = 22 :: number
 -- Fixed per-row scanline setup cost added when estimating untextured triangle row work.
 
-RenderConfig.TexturedRowSpanWeight = 2 :: number
+RenderConfig.TexturedRowSpanWeight = 2.6 :: number
 -- Multiplier applied to triangle HalfSpan when estimating per-row textured rasterization cost.
 
-RenderConfig.TexturedRowBaseCost = 20 :: number
+RenderConfig.TexturedRowBaseCost = 28 :: number
 -- Fixed per-row scanline setup cost added when estimating textured triangle row work.
 
 RenderConfig.EmptyRowWorkDivisor = 8 :: number
 -- Height multiplier (Height * EmptyRowWorkDivisor) dividing TotalTriWork to weight empty/sky rows.
 
-RenderConfig.AdaptiveBandGain = 0.15 :: number
+RenderConfig.AdaptiveBandGain = 0.05 :: number
 -- Per-frame proportional feedback gain adjusting worker band weights from measured raster CPU times.
 
-RenderConfig.AdaptiveBandErrorClamp = 0.5 :: number
+RenderConfig.AdaptiveBandErrorClamp = 0.30 :: number
 -- Maximum normalized per-frame worker timing error magnitude fed into adaptive band weighting.
 
 RenderConfig.AdaptiveBandMinWeight = 0.05 :: number
@@ -252,7 +252,7 @@ RenderConfig.CleanerDefaultMeanPartSize = 8 :: number
 RenderConfig.CleanerSortStackDepth = 64 :: number
 -- Explicit iterative quicksort range stack depth (8 bytes per range pair) in CleanerHelper.
 
-RenderConfig.CleanerInsertionSortThreshold = 20 :: number
+RenderConfig.CleanerInsertionSortThreshold = 14 :: number
 -- Partition span size below which front-to-back quicksort switches to insertion sort.
 
 RenderConfig.SubdividePlaneTriggerMultiplier = 3.0 :: number
@@ -273,7 +273,7 @@ RenderConfig.SubdivideAxisMinMultiplier = 1.5 :: number
 RenderConfig.RenderBVHNodeMultiplier = 2 :: number
 -- Binary tree node capacity multiplier per entity slot in RenderBVHHelper (MaxEntities * Multiplier * 32B).
 
-RenderConfig.RenderBVHDynamicDemoteBudget = 64 :: number
+RenderConfig.RenderBVHDynamicDemoteBudget = 256 :: number
 -- Maximum dirty static entities lazily demoted to dynamic candidates before rebuilding the Render BVH.
 
 return RenderConfig

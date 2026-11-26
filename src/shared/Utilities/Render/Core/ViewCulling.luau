@@ -205,9 +205,10 @@ function ViewCulling.PrepassDominantOccluder(EntityCount: number, Positions: buf
 		const SizeX = buffer.readf32(Sizes, Offset) :: number
 		const SizeY = buffer.readf32(Sizes, Offset + 4) :: number
 		const SizeZ = buffer.readf32(Sizes, Offset + 8) :: number
-		const InvZ = 1 / ForwardZ :: number
-		const InscribedRadius = math.min(SizeX, SizeY, SizeZ) * OCCLUDER_INSCRIBED_FACTOR * InvZ :: number
-		if InscribedRadius > BestInscribedRadius then
+		const ScaledMinAxis = math.min(SizeX, SizeY, SizeZ) * OCCLUDER_INSCRIBED_FACTOR :: number
+		if ScaledMinAxis > BestInscribedRadius * ForwardZ then
+			const InvZ = 1 / ForwardZ :: number
+			const InscribedRadius = ScaledMinAxis * InvZ :: number
 			const Radius = (SizeX + SizeY + SizeZ) * RADIUS_PADDING_FACTOR :: number
 			const ProjX = (RelX * RightX + RelY * RightY + RelZ * RightZ) * InvZ :: number
 			const ProjY = (RelX * UpX + RelY * UpY + RelZ * UpZ) * InvZ :: number
@@ -259,9 +260,10 @@ function ViewCulling.PrepassDominantOccluderCandidates(
 		const SizeX = buffer.readf32(Sizes, Offset) :: number
 		const SizeY = buffer.readf32(Sizes, Offset + 4) :: number
 		const SizeZ = buffer.readf32(Sizes, Offset + 8) :: number
-		const InvZ = 1 / ForwardZ :: number
-		const InscribedRadius = math.min(SizeX, SizeY, SizeZ) * OCCLUDER_INSCRIBED_FACTOR * InvZ :: number
-		if InscribedRadius > BestRadius then
+		const ScaledMinAxis = math.min(SizeX, SizeY, SizeZ) * OCCLUDER_INSCRIBED_FACTOR :: number
+		if ScaledMinAxis > BestRadius * ForwardZ then
+			const InvZ = 1 / ForwardZ :: number
+			const InscribedRadius = ScaledMinAxis * InvZ :: number
 			const Radius = (SizeX + SizeY + SizeZ) * RADIUS_PADDING_FACTOR :: number
 			const ProjX = (RelX * RightX + RelY * RightY + RelZ * RightZ) * InvZ :: number
 			const ProjY = (RelX * UpX + RelY * UpY + RelZ * UpZ) * InvZ :: number

@@ -18,6 +18,8 @@ const SystemsConfigs = require(ReplicatedStorage:WaitForChild("Shared"):WaitForC
 const RENDER_BUFFER_LAYOUT_SIZE = SystemsConfigs.RenderBufferLayoutSize :: number
 const UNTEXTURED_STRIDE = (SystemsConfigs.UntexturedBufferLayoutSize or 32) :: number
 const TEXTURED_STRIDE = (SystemsConfigs.RenderBufferLayoutSize or 64) :: number
+const TILE_SIZE = (SystemsConfigs.RasterTileSize or 16) :: number
+const SCATTER_BUCKET_BYTES = 4096 :: number
 const MAX_WORKER_SLOTS = (SystemsConfigs.MaxWorkerSlots or 16) :: number
 const STAGE_WEIGHTED_MIN_ENTITIES = (SystemsConfigs.StageWeightedMinEntities or 9) :: number
 const STAGE_FIRST_WORKER_SHARE = (SystemsConfigs.StageFirstWorkerShare or 0.30) :: number
@@ -50,11 +52,40 @@ export type ScatterRequest = {
 
 -- Buffers
 const EmptySlice = buffer.create(0) :: buffer
+local UntexRangeTags = buffer.create(16384) :: buffer
+local TexRangeTags = buffer.create(16384) :: buffer
 
 -- Tables --
 const WriteUntexOff = table.create(MAX_WORKER_SLOTS, 0) :: { number }
 const WriteTexOff = table.create(MAX_WORKER_SLOTS, 0) :: { number }
 local WorkerPartitionHelper = {}
+
+-- Local Functions --
+
+local function ensureTagCapacity(TagBuf: buffer, Needed: number): buffer
+	if buffer.len(TagBuf) >= Needed then
+		return TagBuf
+	end
+	local NextCap = math.max(16384, buffer.len(TagBuf)) :: number
+	while NextCap < Needed do
+		NextCap *= 2
+	end
+	return buffer.create(NextCap)
+end
+
+local function acquireBucketedSlice(PrevSlice: buffer?, ByteLen: number): buffer
+	if ByteLen <= 0 then
+		return EmptySlice
+	end
+	const BucketLen = ((ByteLen + SCATTER_BUCKET_BYTES - 1) // SCATTER_BUCKET_BYTES) * SCATTER_BUCKET_BYTES :: number
+	if PrevSlice ~= nil then
+		const PrevLen = buffer.len(PrevSlice) :: number
+		if PrevLen >= ByteLen and PrevLen <= BucketLen * 2 then
+			return PrevSlice
+		end
+	end
+	return buffer.create(BucketLen)
+end
 
 -- Functions --
 -- ============================================================================
@@ -177,7 +208,10 @@ function WorkerPartitionHelper.UpdateAdaptiveBandWeights(
 end
 
 --[=[
-	Integrates `RowWorkDiff` into cumulative scanline work and partitions `[0 .. Height - 1]` across workers.
+	Integrates `RowWorkDiff` into cumulative scanline work and partitions active scanlines across workers.
+	When `PrevMinY`/`PrevMaxY` are provided, only the dirty union `[min(CurMinY, PrevMinY) .. max(CurMaxY, PrevMaxY)]`
+	is partitioned, skipping unchanged sky rows; when `TileAlign` is true and the span is tall enough, band splits
+	align to `TILE_SIZE` multiples to avoid partial tile rows and stabilize worker band heights.
 	@param RowWorkDiff buffer -- Int32 per-row work difference buffer (cleared to zero in-place).
 	@param CumulativeWork buffer -- Scratch u32 cumulative scanline cost buffer.
 	@param RowToWorker buffer -- Output u8 scanline-to-worker lookup table.
@@ -186,6 +220,10 @@ end
 	@param BandStarts { number } -- Output inclusive start Y per worker.
 	@param BandEnds { number } -- Output inclusive end Y per worker.
 	@param WorkerWeights { number }? -- Optional normalized adaptive per-worker work shares.
+	@param PrevMinY number? -- Optional previous-frame inclusive dirty min Y for sky-skipping.
+	@param PrevMaxY number? -- Optional previous-frame inclusive dirty max Y for sky-skipping.
+	@param TileAlign boolean? -- Optional flag snapping band splits to TILE_SIZE boundaries.
+	@return (number, number) -- Current frame's inclusive `(CurMinY, CurMaxY)` rows with triangle work (`Height, -1` if empty).
 ]=]
 function WorkerPartitionHelper.PartitionWorkerBands(
 	RowWorkDiff: buffer,
@@ -195,71 +233,108 @@ function WorkerPartitionHelper.PartitionWorkerBands(
 	WorkerCount: number,
 	BandStarts: { number },
 	BandEnds: { number },
-	WorkerWeights: { number }?
-)
+	WorkerWeights: { number }?,
+	PrevMinY: number?,
+	PrevMaxY: number?,
+	TileAlign: boolean?
+): (number, number)
 	if Height <= 0 or WorkerCount <= 0 then
-		return
+		return Height, -1
 	end
 
 	local RunningRowWork = 0 :: number
 	local TotalTriWork = 0 :: number
+	local CurMinY = Height :: number
+	local CurMaxY = -1 :: number
 	for RowY = 0, Height - 1 do
 		const ByteOffset = RowY * 4 :: number
 		RunningRowWork += buffer.readi32(RowWorkDiff, ByteOffset)
 		buffer.writei32(RowWorkDiff, ByteOffset, 0)
 		const RowTriCost = if RunningRowWork > 0 then RunningRowWork else 0 :: number
+		if RowTriCost > 0 then
+			if RowY < CurMinY then CurMinY = RowY end
+			CurMaxY = RowY
+		end
 		TotalTriWork += RowTriCost
 		buffer.writeu32(CumulativeWork, ByteOffset, RowTriCost)
 	end
 	buffer.writei32(RowWorkDiff, Height * 4, 0)
 
+	local ActiveMinY = 0 :: number
+	local ActiveMaxY = Height - 1 :: number
+	if PrevMinY ~= nil and PrevMaxY ~= nil then
+		ActiveMinY = math.max(0, math.min(CurMinY, PrevMinY))
+		ActiveMaxY = math.min(Height - 1, math.max(CurMaxY, PrevMaxY))
+		if ActiveMinY > ActiveMaxY then
+			for WorkerIdx = 1, WorkerCount do
+				BandStarts[WorkerIdx] = Height
+				BandEnds[WorkerIdx] = Height - 1
+			end
+			buffer.fill(RowToWorker, 0, 0, Height)
+			return CurMinY, CurMaxY
+		end
+		if TileAlign then
+			ActiveMinY = (ActiveMinY // TILE_SIZE) * TILE_SIZE
+			ActiveMaxY = math.min(Height - 1, ((ActiveMaxY // TILE_SIZE) + 1) * TILE_SIZE - 1)
+		end
+	end
+
+	if ActiveMinY > 0 then
+		buffer.fill(RowToWorker, 0, 0, ActiveMinY)
+	end
+	if ActiveMaxY < Height - 1 then
+		buffer.fill(RowToWorker, ActiveMaxY + 1, 0, Height - 1 - ActiveMaxY)
+	end
+
+	const ActiveSpan = ActiveMaxY - ActiveMinY + 1 :: number
 	if WorkerCount == 1 then
-		BandStarts[1] = 0
-		BandEnds[1] = Height - 1
-		buffer.fill(RowToWorker, 0, 1, Height)
-		return
+		BandStarts[1] = ActiveMinY
+		BandEnds[1] = ActiveMaxY
+		buffer.fill(RowToWorker, ActiveMinY, 1, ActiveSpan)
+		return CurMinY, CurMaxY
 	end
 
 	if TotalTriWork <= 0 then
-		const UniformBandHeight = math.ceil(Height / WorkerCount) :: number
-		local CurrentStart = 0 :: number
+		const UniformBandHeight = math.ceil(ActiveSpan / WorkerCount) :: number
+		local CurrentStart = ActiveMinY :: number
 		for WorkerIdx = 1, WorkerCount do
-			if CurrentStart >= Height then
+			if CurrentStart > ActiveMaxY then
 				BandStarts[WorkerIdx] = Height
 				BandEnds[WorkerIdx] = Height - 1
 				continue
 			end
 			const RemainingWorkers = WorkerCount - WorkerIdx :: number
-			const MaxEndRow = math.max(CurrentStart, Height - 1 - RemainingWorkers) :: number
+			const MaxEndRow = math.max(CurrentStart, ActiveMaxY - RemainingWorkers) :: number
 			const EndRow = if WorkerIdx == WorkerCount
-				then Height - 1
+				then ActiveMaxY
 				else math.min(CurrentStart + UniformBandHeight - 1, MaxEndRow) :: number
 			BandStarts[WorkerIdx] = CurrentStart
 			BandEnds[WorkerIdx] = EndRow
 			buffer.fill(RowToWorker, CurrentStart, WorkerIdx, EndRow - CurrentStart + 1)
 			CurrentStart = EndRow + 1
 		end
-		return
+		return CurMinY, CurMaxY
 	end
 
-	const BaseRowCost = math.max(1, TotalTriWork // (Height * EMPTY_ROW_WORK_DIVISOR)) :: number
+	const BaseRowCost = math.max(1, TotalTriWork // (ActiveSpan * EMPTY_ROW_WORK_DIVISOR)) :: number
 	local TotalWork = 0 :: number
-	for RowY = 0, Height - 1 do
+	for RowY = ActiveMinY, ActiveMaxY do
 		const ByteOffset = RowY * 4 :: number
 		TotalWork += buffer.readu32(CumulativeWork, ByteOffset) + BaseRowCost
 		buffer.writeu32(CumulativeWork, ByteOffset, TotalWork)
 	end
 
-	local CurrentRow = 0 :: number
+	const UseTileAlign = (TileAlign == true and ActiveSpan >= WorkerCount * TILE_SIZE * 2) :: boolean
+	local CurrentRow = ActiveMinY :: number
 	local CumulativeShare = 0 :: number
 	for WorkerIdx = 1, WorkerCount - 1 do
-		if CurrentRow >= Height then
+		if CurrentRow > ActiveMaxY then
 			BandStarts[WorkerIdx] = Height
 			BandEnds[WorkerIdx] = Height - 1
 			continue
 		end
 		const RemainingWorkers = WorkerCount - WorkerIdx :: number
-		const MaxEndRow = math.max(CurrentRow, Height - 1 - RemainingWorkers) :: number
+		const MaxEndRow = math.max(CurrentRow, ActiveMaxY - RemainingWorkers) :: number
 		local TargetWork: number
 		if WorkerWeights ~= nil then
 			CumulativeShare += WorkerWeights[WorkerIdx] or (1 / WorkerCount)
@@ -280,6 +355,14 @@ function WorkerPartitionHelper.PartitionWorkerBands(
 			end
 		end
 
+		if UseTileAlign then
+			const SnappedNextStart = ((SplitRow + 1 + TILE_SIZE // 2) // TILE_SIZE) * TILE_SIZE :: number
+			const SnappedEnd = math.clamp(SnappedNextStart - 1, CurrentRow, MaxEndRow) :: number
+			if SnappedEnd >= CurrentRow + TILE_SIZE - 1 or SnappedEnd == MaxEndRow then
+				SplitRow = SnappedEnd
+			end
+		end
+
 		BandStarts[WorkerIdx] = CurrentRow
 		BandEnds[WorkerIdx] = SplitRow
 		buffer.fill(RowToWorker, CurrentRow, WorkerIdx, SplitRow - CurrentRow + 1)
@@ -287,10 +370,15 @@ function WorkerPartitionHelper.PartitionWorkerBands(
 	end
 
 	BandStarts[WorkerCount] = CurrentRow
-	BandEnds[WorkerCount] = Height - 1
-	if CurrentRow <= Height - 1 then
-		buffer.fill(RowToWorker, CurrentRow, WorkerCount, Height - CurrentRow)
+	BandEnds[WorkerCount] = ActiveMaxY
+	if CurrentRow <= ActiveMaxY then
+		buffer.fill(RowToWorker, CurrentRow, WorkerCount, ActiveMaxY - CurrentRow + 1)
+	else
+		BandStarts[WorkerCount] = Height
+		BandEnds[WorkerCount] = Height - 1
 	end
+
+	return CurMinY, CurMaxY
 end
 
 -- ============================================================================
@@ -325,6 +413,21 @@ function WorkerPartitionHelper.ScatterDualChunksToWorkers(Req: ScatterRequest)
 		return
 	end
 
+	local TotalUntexTris = 0 :: number
+	local TotalTexTris = 0 :: number
+	for c = 1, ChunkCount do
+		TotalUntexTris += ChunkUntexCounts[c]
+		TotalTexTris += ChunkTexCounts[c]
+	end
+	const UsePackedTags = (WorkerCount <= 15) :: boolean
+	if UsePackedTags then
+		if TotalUntexTris > 0 then UntexRangeTags = ensureTagCapacity(UntexRangeTags, TotalUntexTris) end
+		if TotalTexTris > 0 then TexRangeTags = ensureTagCapacity(TexRangeTags, TotalTexTris) end
+	end
+	const UTags, TTags = UntexRangeTags, TexRangeTags
+
+	local UTagCursor = 0 :: number
+	local TTagCursor = 0 :: number
 	for c = 1, ChunkCount do
 		const UCount, UBounds = ChunkUntexCounts[c], ChunkUntexBounds[c]
 		for t = 0, UCount - 1 do
@@ -332,9 +435,15 @@ function WorkerPartitionHelper.ScatterDualChunksToWorkers(Req: ScatterRequest)
 			const FirstW = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, BOff), MaxRow)) :: number
 			const LastW = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, BOff + 2), MaxRow)) :: number
 			if FirstW > 0 and LastW >= FirstW then
+				if UsePackedTags then
+					buffer.writeu8(UTags, UTagCursor + t, bit32.bor(bit32.lshift(FirstW, 4), LastW))
+				end
 				for w = FirstW, LastW do OutUntexBytes[w] += UNTEXTURED_STRIDE end
+			elseif UsePackedTags then
+				buffer.writeu8(UTags, UTagCursor + t, 0)
 			end
 		end
+		UTagCursor += UCount
 
 		const TCount, TBounds = ChunkTexCounts[c], ChunkTexBounds[c]
 		for t = 0, TCount - 1 do
@@ -342,66 +451,124 @@ function WorkerPartitionHelper.ScatterDualChunksToWorkers(Req: ScatterRequest)
 			const FirstW = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, BOff), MaxRow)) :: number
 			const LastW = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, BOff + 2), MaxRow)) :: number
 			if FirstW > 0 and LastW >= FirstW then
+				if UsePackedTags then
+					buffer.writeu8(TTags, TTagCursor + t, bit32.bor(bit32.lshift(FirstW, 4), LastW))
+				end
 				for w = FirstW, LastW do OutTexBytes[w] += TEXTURED_STRIDE end
+			elseif UsePackedTags then
+				buffer.writeu8(TTags, TTagCursor + t, 0)
 			end
 		end
+		TTagCursor += TCount
 	end
 
 	for w = 1, WorkerCount do
 		WriteUntexOff[w] = 0
 		WriteTexOff[w] = 0
-		const UB, TB = OutUntexBytes[w], OutTexBytes[w]
-		const PrevU, PrevT = OutUntexSlices[w] :: buffer?, OutTexSlices[w] :: buffer?
-		OutUntexSlices[w] = if UB == 0
-			then EmptySlice
-			elseif PrevU ~= nil and buffer.len(PrevU) == UB then PrevU
-			else buffer.create(UB)
-		OutTexSlices[w] = if TB == 0
-			then EmptySlice
-			elseif PrevT ~= nil and buffer.len(PrevT) == TB then PrevT
-			else buffer.create(TB)
+		OutUntexSlices[w] = acquireBucketedSlice(OutUntexSlices[w], OutUntexBytes[w])
+		OutTexSlices[w] = acquireBucketedSlice(OutTexSlices[w], OutTexBytes[w])
 	end
 
+	UTagCursor = 0
+	TTagCursor = 0
 	for c = 1, ChunkCount do
 		const UCount, UTris, UBounds = ChunkUntexCounts[c], ChunkUntexTris[c], ChunkUntexBounds[c]
 		local t = 0 :: number
 		while t < UCount do
-			const BOff = t * 4 :: number
-			const FirstW = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, BOff), MaxRow)) :: number
-			const LastW = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, BOff + 2), MaxRow)) :: number
-			if FirstW > 0 and FirstW == LastW then
-				local RunEnd = t + 1 :: number
-				while RunEnd < UCount do
-					const NextBOff = RunEnd * 4 :: number
-					const NW1 = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, NextBOff), MaxRow)) :: number
-					const NW2 = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, NextBOff + 2), MaxRow)) :: number
-					if NW1 ~= FirstW or NW2 ~= FirstW then break end
-					RunEnd += 1
-				end
-				const RunBytes = (RunEnd - t) * UNTEXTURED_STRIDE :: number
-				const DstOff = WriteUntexOff[FirstW] :: number
-				WriteUntexOff[FirstW] = DstOff + RunBytes
-				buffer.copy(OutUntexSlices[FirstW], DstOff, UTris, t * UNTEXTURED_STRIDE, RunBytes)
-				t = RunEnd
-			else
-				if FirstW > 0 and LastW > FirstW then
-					const SrcOff = t * UNTEXTURED_STRIDE :: number
-					for w = FirstW, LastW do
-						const DstOff = WriteUntexOff[w] :: number
-						WriteUntexOff[w] = DstOff + UNTEXTURED_STRIDE
-						buffer.copy(OutUntexSlices[w], DstOff, UTris, SrcOff, UNTEXTURED_STRIDE)
+			local FirstW: number, LastW: number
+			if UsePackedTags then
+				const Tag = buffer.readu8(UTags, UTagCursor + t) :: number
+				FirstW = bit32.rshift(Tag, 4)
+				LastW = bit32.band(Tag, 15)
+				if FirstW > 0 and FirstW == LastW then
+					local RunEnd = t + 1 :: number
+					while RunEnd < UCount and buffer.readu8(UTags, UTagCursor + RunEnd) == Tag do
+						RunEnd += 1
 					end
+					const RunBytes = (RunEnd - t) * UNTEXTURED_STRIDE :: number
+					const DstOff = WriteUntexOff[FirstW] :: number
+					WriteUntexOff[FirstW] = DstOff + RunBytes
+					buffer.copy(OutUntexSlices[FirstW], DstOff, UTris, t * UNTEXTURED_STRIDE, RunBytes)
+					t = RunEnd
+					continue
 				end
-				t += 1
+			else
+				const BOff = t * 4 :: number
+				FirstW = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, BOff), MaxRow))
+				LastW = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, BOff + 2), MaxRow))
+				if FirstW > 0 and FirstW == LastW then
+					local RunEnd = t + 1 :: number
+					while RunEnd < UCount do
+						const NextBOff = RunEnd * 4 :: number
+						const NW1 = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, NextBOff), MaxRow)) :: number
+						const NW2 = buffer.readu8(RowToWorker, math.min(buffer.readu16(UBounds, NextBOff + 2), MaxRow)) :: number
+						if NW1 ~= FirstW or NW2 ~= FirstW then break end
+						RunEnd += 1
+					end
+					const RunBytes = (RunEnd - t) * UNTEXTURED_STRIDE :: number
+					const DstOff = WriteUntexOff[FirstW] :: number
+					WriteUntexOff[FirstW] = DstOff + RunBytes
+					buffer.copy(OutUntexSlices[FirstW], DstOff, UTris, t * UNTEXTURED_STRIDE, RunBytes)
+					t = RunEnd
+					continue
+				end
 			end
+
+			if FirstW > 0 and LastW > FirstW then
+				const SrcOff = t * UNTEXTURED_STRIDE :: number
+				for w = FirstW, LastW do
+					const DstOff = WriteUntexOff[w] :: number
+					WriteUntexOff[w] = DstOff + UNTEXTURED_STRIDE
+					buffer.copy(OutUntexSlices[w], DstOff, UTris, SrcOff, UNTEXTURED_STRIDE)
+				end
+			end
+			t += 1
 		end
+		UTagCursor += UCount
 
 		const TCount, TTris, TBounds = ChunkTexCounts[c], ChunkTexTris[c], ChunkTexBounds[c]
-		for ti = 0, TCount - 1 do
-			const BOff = ti * 4 :: number
-			const FirstW = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, BOff), MaxRow)) :: number
-			const LastW = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, BOff + 2), MaxRow)) :: number
-			if FirstW > 0 and LastW >= FirstW then
+		local ti = 0 :: number
+		while ti < TCount do
+			local FirstW: number, LastW: number
+			if UsePackedTags then
+				const Tag = buffer.readu8(TTags, TTagCursor + ti) :: number
+				FirstW = bit32.rshift(Tag, 4)
+				LastW = bit32.band(Tag, 15)
+				if FirstW > 0 and FirstW == LastW then
+					local RunEnd = ti + 1 :: number
+					while RunEnd < TCount and buffer.readu8(TTags, TTagCursor + RunEnd) == Tag do
+						RunEnd += 1
+					end
+					const RunBytes = (RunEnd - ti) * TEXTURED_STRIDE :: number
+					const DstOff = WriteTexOff[FirstW] :: number
+					WriteTexOff[FirstW] = DstOff + RunBytes
+					buffer.copy(OutTexSlices[FirstW], DstOff, TTris, ti * TEXTURED_STRIDE, RunBytes)
+					ti = RunEnd
+					continue
+				end
+			else
+				const BOff = ti * 4 :: number
+				FirstW = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, BOff), MaxRow))
+				LastW = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, BOff + 2), MaxRow))
+				if FirstW > 0 and FirstW == LastW then
+					local RunEnd = ti + 1 :: number
+					while RunEnd < TCount do
+						const NextBOff = RunEnd * 4 :: number
+						const NW1 = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, NextBOff), MaxRow)) :: number
+						const NW2 = buffer.readu8(RowToWorker, math.min(buffer.readu16(TBounds, NextBOff + 2), MaxRow)) :: number
+						if NW1 ~= FirstW or NW2 ~= FirstW then break end
+						RunEnd += 1
+					end
+					const RunBytes = (RunEnd - ti) * TEXTURED_STRIDE :: number
+					const DstOff = WriteTexOff[FirstW] :: number
+					WriteTexOff[FirstW] = DstOff + RunBytes
+					buffer.copy(OutTexSlices[FirstW], DstOff, TTris, ti * TEXTURED_STRIDE, RunBytes)
+					ti = RunEnd
+					continue
+				end
+			end
+
+			if FirstW > 0 and LastW > FirstW then
 				const SrcOff = ti * TEXTURED_STRIDE :: number
 				for w = FirstW, LastW do
 					const DstOff = WriteTexOff[w] :: number
@@ -409,7 +576,9 @@ function WorkerPartitionHelper.ScatterDualChunksToWorkers(Req: ScatterRequest)
 					buffer.copy(OutTexSlices[w], DstOff, TTris, SrcOff, TEXTURED_STRIDE)
 				end
 			end
+			ti += 1
 		end
+		TTagCursor += TCount
 	end
 end
 

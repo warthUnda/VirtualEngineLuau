@@ -82,6 +82,7 @@ return function()
 				expect(Face.UAxisIndex >= 1 and Face.UAxisIndex <= 3).to.equal(true)
 				expect(Face.VAxisIndex >= 1 and Face.VAxisIndex <= 3).to.equal(true)
 				expect(Face.UAxisIndex ~= Face.VAxisIndex).to.equal(true)
+				expect(Face.PlaneDist).to.be.near(vector.dot(Face.PointOnFace, Face.Normal), 1e-5)
 			end
 		end)
 
@@ -175,6 +176,80 @@ return function()
 
 			const ClippedCount = MathModule.ClipPolygonUV(InputBuf, 3, OutputBuf, vector.create(0, 0, 1), 0)
 			expect(ClippedCount).to.equal(3)
+		end)
+
+		it("should fuse AllInside projection in TransformShapeCameraVertices and match UV vs untextured ClipAndProjectFace", function()
+			const CubeShape = VerticeFile.GetShapeData(0)
+			const VertexCount = #CubeShape.LocalVertices
+			const PosBuf = buffer.create(12)
+			const SizeBuf = buffer.create(12)
+			const DirBuf = buffer.create(36)
+			const CamVertsBuf = buffer.create(VertexCount * 12)
+			const ProjVertsBuf = buffer.create(VertexCount * 12)
+
+			BufferHelper.WriteVec3(PosBuf, 0, vector.create(0, 0, -20))
+			BufferHelper.WriteVec3(SizeBuf, 0, vector.create(2, 2, 2))
+			BufferHelper.WriteVec3(DirBuf, 0, vector.create(0, 0, -1))
+			BufferHelper.WriteVec3(DirBuf, 12, vector.create(0, 1, 0))
+			BufferHelper.WriteVec3(DirBuf, 24, vector.create(1, 0, 0))
+
+			const OnScreen: boolean, _, _, _, AllInside: boolean = RenderMath.TransformShapeCameraVertices(
+				PosBuf, DirBuf, SizeBuf, 0, 0,
+				CubeShape.LocalVertices, VertexCount, CamVertsBuf,
+				vector.zero, vector.create(1, 0, 0), vector.create(0, 1, 0), vector.create(0, 0, -1), vector.create(0, 1, 0),
+				1.25, 1.25, ProjVertsBuf, 200, 100, 100
+			)
+			expect(OnScreen).to.equal(true)
+			expect(AllInside).to.equal(true)
+			-- Vertex 1 is (-1, -1, +1) -> camera Z = 21 (InvZ = 1/21); Vertex 5 is (-1, -1, -1) -> camera Z = 19 (InvZ = 1/19)
+			expect(buffer.readf32(ProjVertsBuf, 8)).to.be.near(1 / 21, 1e-4)
+			expect(buffer.readf32(ProjVertsBuf, 4 * 12 + 8)).to.be.near(1 / 19, 1e-4)
+
+			-- Near-straddling quad clipped with SkipUV=true must match vertex positions of SkipUV=false
+			const ScratchUV = {
+				ScreenVertices = buffer.create(4 * 12),
+				ProjectedVertices = buffer.create(12 * 24),
+				ClipBufferA = buffer.create(12 * 24),
+				ClipBufferB = buffer.create(12 * 24),
+			}
+			const ScratchNoUV = {
+				ScreenVertices = ScratchUV.ScreenVertices,
+				ProjectedVertices = buffer.create(12 * 24),
+				ClipBufferA = buffer.create(12 * 24),
+				ClipBufferB = buffer.create(12 * 24),
+			}
+			BufferHelper.WriteVec3(ScratchUV.ScreenVertices, 0, vector.create(-2, -2, -1))
+			BufferHelper.WriteVec3(ScratchUV.ScreenVertices, 12, vector.create(-2, 2, 4))
+			BufferHelper.WriteVec3(ScratchUV.ScreenVertices, 24, vector.create(2, 2, 4))
+			BufferHelper.WriteVec3(ScratchUV.ScreenVertices, 36, vector.create(2, -2, -1))
+			const CamFrame: RenderMath.CameraFrame = {
+				Pos = vector.zero,
+				Right = vector.create(1, 0, 0),
+				Up = vector.create(0, 1, 0),
+				Look = vector.create(0, 0, -1),
+				FocalLength = 200,
+				GuardBandX = 1.25,
+				GuardBandY = 1.25,
+				Width = 200,
+				Height = 200,
+				HalfWidth = 100,
+				HalfHeight = 100,
+				PlaneLeft = vector.create(1, 0, 1.25),
+				PlaneRight = vector.create(-1, 0, 1.25),
+				PlaneBottom = vector.create(0, 1, 1.25),
+				PlaneTop = vector.create(0, -1, 1.25),
+			}
+
+			const CountUV = RenderMath.ClipAndProjectFace(ScratchUV, CamFrame, 0, 12, 24, 36, 1, 1, false)
+			const CountNoUV = RenderMath.ClipAndProjectFace(ScratchNoUV, CamFrame, 0, 12, 24, 36, 1, 1, true)
+			expect(CountNoUV).to.equal(CountUV)
+			expect(CountNoUV >= 3).to.equal(true)
+			for i = 0, CountUV - 1 do
+				const Off = i * 24 :: number
+				expect(buffer.readf32(ScratchNoUV.ProjectedVertices, Off)).to.equal(buffer.readf32(ScratchUV.ProjectedVertices, Off))
+				expect(buffer.readf32(ScratchNoUV.ProjectedVertices, Off + 4)).to.equal(buffer.readf32(ScratchUV.ProjectedVertices, Off + 4))
+				expect(buffer.readf32(ScratchNoUV.ProjectedVertices, Off + 8)).to.be.near(buffer.readf32(ScratchUV.ProjectedVertices, Off + 8), 1e-5)
+			end
 		end)
 	end)
 

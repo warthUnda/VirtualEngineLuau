@@ -50,6 +50,7 @@ export type SubdivideState = {
 	LastEntityCount: number,
 	LastActiveCount: number,
 	MeanPartSize: number,
+	HasMassiveCandidate: boolean,
 	SubPositions: buffer,
 	SubSizes: buffer,
 	SubParentIds: buffer,
@@ -125,44 +126,50 @@ local function partitionAscending(DepthsBuffer: buffer, IdsBuffer: buffer, Low: 
 	const PivotDepth, PivotId = dM, idM
 	local Left, Right = Low, High
 	while Left <= Right do
+		local LeftD, LeftId = 0, 0
 		while Left <= High do
 			const LeftOff = Left * 4 :: number
-			const LeftD, LeftId = buffer.readf32(DepthsBuffer, LeftOff), buffer.readu32(IdsBuffer, LeftOff)
+			LeftD, LeftId = buffer.readf32(DepthsBuffer, LeftOff), buffer.readu32(IdsBuffer, LeftOff)
 			if LeftD > PivotDepth or (LeftD == PivotDepth and LeftId >= PivotId) then break end
 			Left += 1
 		end
+		local RightD, RightId = 0, 0
 		while Right >= Low do
 			const RightOff = Right * 4 :: number
-			const RightD, RightId = buffer.readf32(DepthsBuffer, RightOff), buffer.readu32(IdsBuffer, RightOff)
+			RightD, RightId = buffer.readf32(DepthsBuffer, RightOff), buffer.readu32(IdsBuffer, RightOff)
 			if RightD < PivotDepth or (RightD == PivotDepth and RightId <= PivotId) then break end
 			Right -= 1
 		end
 		if Left <= Right then
 			const LOff, ROff = Left * 4, Right * 4
-			const TempD, TempId = buffer.readf32(DepthsBuffer, LOff), buffer.readu32(IdsBuffer, LOff)
-			buffer.writef32(DepthsBuffer, LOff, buffer.readf32(DepthsBuffer, ROff))
-			buffer.writeu32(IdsBuffer, LOff, buffer.readu32(IdsBuffer, ROff))
-			buffer.writef32(DepthsBuffer, ROff, TempD)
-			buffer.writeu32(IdsBuffer, ROff, TempId)
+			buffer.writef32(DepthsBuffer, LOff, RightD)
+			buffer.writeu32(IdsBuffer, LOff, RightId)
+			buffer.writef32(DepthsBuffer, ROff, LeftD)
+			buffer.writeu32(IdsBuffer, ROff, LeftId)
 			Left += 1; Right -= 1
 		end
 	end
 	return Left, Right
 end
 
-local function getMeanPartSize(SubState: SubdivideState, ObjectStorage: ECSMain.ECSStorage, MaxEntities: number): number
+local function getMeanPartSize(
+	SubState: SubdivideState,
+	ObjectStorage: ECSMain.ECSStorage,
+	MaxEntities: number
+): (number, boolean)
 	const Counts = ObjectStorage.ECSData.GetCounts()
 	const EntityCount = math.clamp(Counts.EntityECSCount :: number, 0, MaxEntities) :: number
 	const ActiveCount = Counts.ActiveEntityCount :: number
 	if EntityCount == SubState.LastEntityCount and ActiveCount == SubState.LastActiveCount then
-		return SubState.MeanPartSize
+		return SubState.MeanPartSize, SubState.HasMassiveCandidate
 	end
 
 	SubState.LastEntityCount = EntityCount
 	SubState.LastActiveCount = ActiveCount
 	if EntityCount <= 0 or ActiveCount <= 0 then
 		SubState.MeanPartSize = DEFAULT_MEAN_PART_SIZE
-		return DEFAULT_MEAN_PART_SIZE
+		SubState.HasMassiveCandidate = false
+		return DEFAULT_MEAN_PART_SIZE, false
 	end
 
 	const ActiveFlags = ObjectStorage.ECSData.GetActiveFlags() :: buffer
@@ -170,23 +177,42 @@ local function getMeanPartSize(SubState: SubdivideState, ObjectStorage: ECSMain.
 	const Properties = ObjectStorage.PropertiesData.GetData() :: buffer
 	local SumAxes = 0 :: number
 	local VisibleTotal = 0 :: number
+	local MaxPlaneAxis = 0 :: number
+	local MaxCubeAxis = 0 :: number
 
 	for EntityId = 1, EntityCount do
 		if buffer.readu8(ActiveFlags, EntityId - 1) == 0 then continue end
-		if not bit32.btest(buffer.readu32(Properties, (EntityId - 1) * PROPERTIES_STRIDE), FLAG_IS_VISIBLE) then continue end
+		const PropReg = buffer.readu32(Properties, (EntityId - 1) * PROPERTIES_STRIDE) :: number
+		if not bit32.btest(PropReg, FLAG_IS_VISIBLE) then continue end
 		const CompOff = (EntityId - 1) * COMPONENT_STRIDE :: number
-		SumAxes += math.abs(buffer.readf32(Sizes, CompOff))
-			+ math.abs(buffer.readf32(Sizes, CompOff + 4))
-			+ math.abs(buffer.readf32(Sizes, CompOff + 8))
+		const SX = math.abs(buffer.readf32(Sizes, CompOff)) :: number
+		const SY = math.abs(buffer.readf32(Sizes, CompOff + 4)) :: number
+		const SZ = math.abs(buffer.readf32(Sizes, CompOff + 8)) :: number
+		SumAxes += SX + SY + SZ
 		VisibleTotal += 1
+		const ShapeId = bit32.band(bit32.rshift(PropReg, 13), 7) :: number
+		if ShapeId == SHAPE_PLANE then
+			const M = math.max(SX, SY, SZ) :: number
+			if M > MaxPlaneAxis then MaxPlaneAxis = M end
+		elseif ShapeId == SHAPE_CUBE then
+			const M = math.max(SX, SY, SZ) :: number
+			if M > MaxCubeAxis then MaxCubeAxis = M end
+		end
 	end
 
 	const ComputedMean = if VisibleTotal > 0 then math.max(1, SumAxes / (VisibleTotal * 3)) else DEFAULT_MEAN_PART_SIZE :: number
+	const HasMassive = (MaxPlaneAxis > ComputedMean * PLANE_TRIGGER_MULT or MaxCubeAxis > ComputedMean * CUBE_TRIGGER_MULT) :: boolean
 	SubState.MeanPartSize = ComputedMean
-	return ComputedMean
+	SubState.HasMassiveCandidate = HasMassive
+	return ComputedMean, HasMassive
 end
 
-local function expandMassiveCandidates(State: CleanerState, BaseVisibleCount: number, BaseNeedsSort: boolean): (number, boolean)
+local function expandMassiveCandidates(
+	State: CleanerState,
+	BaseVisibleCount: number,
+	BaseNeedsSort: boolean,
+	AnyDirty: boolean
+): (number, boolean)
 	if BaseVisibleCount <= 0 then
 		return 0, BaseNeedsSort
 	end
@@ -198,7 +224,10 @@ local function expandMassiveCandidates(State: CleanerState, BaseVisibleCount: nu
 	const SortedDepths = State.SortedDepths
 	const ScratchMassiveIds = State.CandidateIds
 
-	const MeanSize = getMeanPartSize(SubState, ObjectStorage, MaxEntities)
+	const MeanSize: number, HasMassive: boolean = getMeanPartSize(SubState, ObjectStorage, MaxEntities)
+	if not HasMassive and not AnyDirty then
+		return BaseVisibleCount, BaseNeedsSort
+	end
 	const PlaneTriggerSize = MeanSize * PLANE_TRIGGER_MULT :: number
 	const CubeTriggerSize = MeanSize * CUBE_TRIGGER_MULT :: number
 	const AxisSplitMin = MeanSize * AXIS_SPLIT_MULT :: number
@@ -356,8 +385,8 @@ local function writeVirtualRenderSlot(
 	buffer.copy(RenPositions, DstComp, SubState.SubPositions, SubCompOff, COMPONENT_STRIDE)
 	buffer.copy(RenSizes, DstComp, SubState.SubSizes, SubCompOff, COMPONENT_STRIDE)
 	buffer.copy(RenDirections, DstIdx * DIRECTION_STRIDE, ObjDirections, SrcIdx * DIRECTION_STRIDE, DIRECTION_STRIDE)
-	buffer.copy(RenVisuals, DstIdx * VISUAL_STRIDE, ObjVisuals, SrcIdx * VISUAL_STRIDE, VISUAL_STRIDE)
-	buffer.copy(RenProperties, DstIdx * PROPERTIES_STRIDE, ObjProperties, SrcIdx * PROPERTIES_STRIDE, PROPERTIES_STRIDE)
+	buffer.writeu32(RenVisuals, DstIdx * VISUAL_STRIDE, buffer.readu32(ObjVisuals, SrcIdx * VISUAL_STRIDE))
+	buffer.writeu32(RenProperties, DstIdx * PROPERTIES_STRIDE, buffer.readu32(ObjProperties, SrcIdx * PROPERTIES_STRIDE))
 end
 
 -- Functions --
@@ -473,6 +502,7 @@ function CleanerHelper.CreateCleanerState(
 			LastEntityCount = -1,
 			LastActiveCount = -1,
 			MeanPartSize = DEFAULT_MEAN_PART_SIZE,
+			HasMassiveCandidate = false,
 			SubPositions = buffer.create(SafeCap * COMPONENT_STRIDE),
 			SubSizes = buffer.create(SafeCap * COMPONENT_STRIDE),
 			SubParentIds = buffer.create(SafeCap * 4),
@@ -591,7 +621,7 @@ function CleanerHelper.SyncRenderStorage(State: CleanerState): number
 	local VisibleCount = 0 :: number
 	local NeedsSort = false :: boolean
 	if ObjectEntityCount > 0 then
-		RenderBVHHelper.EnsureFresh(State.RenderBVH, ObjectStorage)
+		const AnyDirty = RenderBVHHelper.EnsureFresh(State.RenderBVH, ObjectStorage) :: boolean
 		const CandidateCount = RenderBVHHelper.QueryFrustumCandidates(State.RenderBVH, State.CandidateIds) :: number
 		if CandidateCount > 0 then
 			ViewCulling.PrepassDominantOccluderCandidates(
@@ -603,7 +633,7 @@ function CleanerHelper.SyncRenderStorage(State: CleanerState): number
 				State.SortedObjectIds, State.SortedDepths
 			)
 			if VisibleCount > 0 then
-				VisibleCount, NeedsSort = expandMassiveCandidates(State, VisibleCount, NeedsSort)
+				VisibleCount, NeedsSort = expandMassiveCandidates(State, VisibleCount, NeedsSort, AnyDirty)
 			end
 		end
 	end
@@ -657,9 +687,8 @@ function CleanerHelper.SyncRenderStorage(State: CleanerState): number
 			buffer.copy(RenPositions, DstComp, ObjPositions, SrcComp, COMPONENT_STRIDE)
 			buffer.copy(RenSizes, DstComp, ObjSizes, SrcComp, COMPONENT_STRIDE)
 			buffer.copy(RenDirections, DstIdx * DIRECTION_STRIDE, ObjDirections, SrcIdx * DIRECTION_STRIDE, DIRECTION_STRIDE)
-			buffer.copy(RenVisuals, DstIdx * VISUAL_STRIDE, ObjVisuals, SrcIdx * VISUAL_STRIDE, VISUAL_STRIDE)
-			buffer.copy(RenProperties, DstIdx * PROPERTIES_STRIDE, ObjProperties, SrcIdx * PROPERTIES_STRIDE, PROPERTIES_STRIDE)
-			buffer.writeu8(ObjDirtyFlags, SrcIdx, 0)
+			buffer.writeu32(RenVisuals, DstIdx * VISUAL_STRIDE, buffer.readu32(ObjVisuals, SrcIdx * VISUAL_STRIDE))
+			buffer.writeu32(RenProperties, DstIdx * PROPERTIES_STRIDE, buffer.readu32(ObjProperties, SrcIdx * PROPERTIES_STRIDE))
 		end
 	end
 

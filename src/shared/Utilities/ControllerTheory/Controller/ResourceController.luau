@@ -208,7 +208,7 @@ function ResourceController.StepController(TotalFrameDeltaTime: number)
 	SingletonState.RendererBudget = RendBudget
 	SingletonState.PhysicsBudget = PhysBudget
 
-	ControllerTheoryMath.StepChannel(RendererChannelState, RendBudget, RendTime, TargetDt)
+	ControllerTheoryMath.StepChannel(RendererChannelState, RendBudget, RendTime, TargetDt, true)
 	ControllerTheoryMath.StepChannel(PhysicsChannelState, PhysBudget, PhysTime, TargetDt)
 
 	SingletonState.RawScores.Renderer = RendererChannelState.RawScore

@@ -125,6 +125,9 @@ export type RenderObject = {
 	Destroy: (self: RenderObject) -> (),
 }
 
+-- Buffers --
+const PreDispatchTriangleBuffer = buffer.create(4) :: buffer
+
 -- Tables --
 local Renderer = {}
 Renderer.__index = Renderer
@@ -164,6 +167,25 @@ local function syncAdaptiveResolution(self: RenderObject)
 		return
 	end
 	resizeRenderer(self, TargetWidth, TargetHeight)
+end
+
+local function applyControllerDownscale(self: RenderObject, TargetScore: number, OverLimitSeconds: number)
+	if self.FrameInFlight or OverLimitSeconds <= 0 then
+		return
+	end
+	const CeilingWidth = math.min(self.BaseWidth, DEFAULT_WIDTH) :: number
+	const CeilingHeight = math.min(self.BaseHeight, DEFAULT_HEIGHT) :: number
+	const TargetWidth: number, TargetHeight: number =
+		RenderingRep.Interpret(CeilingWidth, CeilingHeight, TargetScore)
+	if TargetWidth >= self.Width and TargetHeight >= self.Height then
+		return
+	end
+	resizeRenderer(self, TargetWidth, TargetHeight)
+	const ActiveLabel = self.ImageLabel
+	if ActiveLabel and ActiveLabel.ImageRectSize ~= self.ImageSize then
+		ActiveLabel.ImageRectOffset = Vector2.zero
+		ActiveLabel.ImageRectSize = self.ImageSize
+	end
 end
 
 local function handleStageChunkReturned(
@@ -486,6 +508,9 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 	self.PendingImageSyncFrames = TEXTURE_SYNC_BROADCAST_FRAMES
 	self.PendingTextureSyncFrames = TEXTURE_SYNC_BROADCAST_FRAMES
 	self.Initialized = true
+	RenderingRep.BindResolutionHandler(self, function(TargetScore: number, OverLimitSeconds: number)
+		applyControllerDownscale(self, TargetScore, OverLimitSeconds)
+	end)
 end
 
 --[=[
@@ -529,6 +554,7 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 	self.MaxStageCpuTime = 0
 	self.MaxWorkerCpuTime = 0
 	self.UploadCpuTime = 0
+	const PrevStagedTriangles = self.LastStagedTriangleCount :: number
 	self.LastStagedTriangleCount = 0
 
 	const CurrentTextureVersion = TextureTable.GetVersion() :: number
@@ -619,6 +645,8 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 		ScatterReq.ActiveHeight = Height
 		ScatterReq.WorkerCount = ExpectedWorkers
 		WorkerPartitionHelper.ScatterDualChunksToWorkers(ScatterReq)
+		buffer.writeu32(PreDispatchTriangleBuffer, 0, self.LastStagedTriangleCount)
+		RenderingRep.ReportFeedback(os.clock() - NowClock, PreDispatchTriangleBuffer)
 		RenderWorkerGateway.DispatchTileBands(
 			WorkerActors,
 			self.WorkerUntexSlices, self.WorkerUntexBytes,
@@ -628,6 +656,15 @@ function Renderer.DrawFrame(self: RenderObject): boolean
 		self.FrameInFlight = true
 		self.LastGatherCpuTime = os.clock() - DispatchStart
 		return true
+	end
+
+	const PredictedTriangles = if PrevStagedTriangles > 0 then PrevStagedTriangles else EntityCount * 12 :: number
+	buffer.writeu32(PreDispatchTriangleBuffer, 0, PredictedTriangles)
+	RenderingRep.ReportFeedback(os.clock() - NowClock, PreDispatchTriangleBuffer)
+	if self.Width ~= Width or self.Height ~= Height then
+		self.ActiveFrameWidth = self.Width
+		self.ActiveFrameHeight = self.Height
+		RenderEntityStageHelper.SyncCameraCache(self, BoundCamera.CameraCFrame, BoundCamera.CameraFOV, self.Width, self.Height)
 	end
 
 	const DispatchedChunks = RenderWorkerGateway.DispatchStageChunks(
@@ -644,6 +681,7 @@ end
 	@param self RenderObject -- Renderer instance.
 ]=]
 function Renderer.Destroy(self: RenderObject)
+	RenderingRep.BindResolutionHandler(self, nil)
 	self.Initialized = false
 	self.FrameInFlight = false
 	if #self.WorkerActors > 0 then

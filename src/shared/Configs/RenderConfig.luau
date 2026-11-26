@@ -14,10 +14,10 @@ local RenderConfig = {}
 
 -- Display & Viewport Settings --
 
-RenderConfig.RenderWidth = 1000 :: number
+RenderConfig.RenderWidth = 320 :: number
 -- Horizontal pixel ceiling resolution of the renderer's EditableImage and frame buffers.
 
-RenderConfig.RenderHeight = 1000 :: number
+RenderConfig.RenderHeight = 240 :: number
 -- Vertical pixel ceiling resolution of the renderer's EditableImage and frame buffers.
 
 RenderConfig.RenderTotalPixels = RenderConfig.RenderWidth * RenderConfig.RenderHeight :: number

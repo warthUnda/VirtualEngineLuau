@@ -156,7 +156,8 @@ function ControllerTheoryMath.StepChannel(
 	Channel: ChannelState,
 	AllocatedBudget: number,
 	MeasuredTime: number,
-	TargetFrameTime: number
+	TargetFrameTime: number,
+	UpscaleOnly: boolean?
 )
 	const SafeTarget = math.max(1e-5, TargetFrameTime) :: number
 	const SafeMeasured = math.max(0, MeasuredTime) :: number
@@ -178,21 +179,25 @@ function ControllerTheoryMath.StepChannel(
 	end
 
 	if NormalizedError < 0 then
-		const ErrorDrop = if NormalizedError < -ERROR_DEADBAND
-			then math.min(0, NormalizedError - Channel.PreviousError)
-			else 0 :: number
-		const RawDown = DOWN_GAIN * NormalizedError + DERIVATIVE_GAIN * ErrorDrop :: number
-		const Delta = math.clamp(RawDown, -MAX_DROP_PER_FRAME, -0.005) :: number
-		const NextRaw = math.clamp(Channel.RawScore + Delta, MIN_SCORE, MAX_SCORE) :: number
+		if UpscaleOnly then
+			Channel.StableFrames = 0
+		else
+			const ErrorDrop = if NormalizedError < -ERROR_DEADBAND
+				then math.min(0, NormalizedError - Channel.PreviousError)
+				else 0 :: number
+			const RawDown = DOWN_GAIN * NormalizedError + DERIVATIVE_GAIN * ErrorDrop :: number
+			const Delta = math.clamp(RawDown, -MAX_DROP_PER_FRAME, -0.005) :: number
+			const NextRaw = math.clamp(Channel.RawScore + Delta, MIN_SCORE, MAX_SCORE) :: number
 
-		Channel.RawScore = NextRaw
-		Channel.CeilingScore = math.clamp(math.min(Channel.CeilingScore, NextRaw), MIN_SCORE, MAX_SCORE)
-		Channel.CeilingUnitCost = if Channel.ProbingCeiling then math.max(Channel.CeilingUnitCost, UnitCost) else UnitCost
-		if Channel.ProbingCeiling then
-			Channel.HoldTargetFrames = math.min(MAX_HOLD_FRAMES, Channel.HoldTargetFrames * 2)
+			Channel.RawScore = NextRaw
+			Channel.CeilingScore = math.clamp(math.min(Channel.CeilingScore, NextRaw), MIN_SCORE, MAX_SCORE)
+			Channel.CeilingUnitCost = if Channel.ProbingCeiling then math.max(Channel.CeilingUnitCost, UnitCost) else UnitCost
+			if Channel.ProbingCeiling then
+				Channel.HoldTargetFrames = math.min(MAX_HOLD_FRAMES, Channel.HoldTargetFrames * 2)
+			end
+			Channel.ProbingCeiling = false
+			Channel.StableFrames = 0
 		end
-		Channel.ProbingCeiling = false
-		Channel.StableFrames = 0
 	else
 		Channel.StableFrames += 1
 		const TargetLoadFraction = if UnitCost > 1e-6 and AllocatedBudget > 0

@@ -26,6 +26,8 @@ local HealthBar = require(ClientGameplayFolder:WaitForChild("UI"):WaitForChild("
 local Sun = require(script.Parent.Sun) -- NEW
 local HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
 local Box = require(SubSystemsFolder:WaitForChild("Box"))
+local OopLinker = require(SubSystemsFolder:WaitForChild("OopLinker"))
+local SpriteGameObject = require(SubSystemsFolder:WaitForChild("GameObject"):WaitForChild("SpriteGameObject"))
 
 local CAMERA_QUERY_DISTANCE = 10
 local CAMERA_QUERY_SIZE = Vector3.new(10, 10, 10)
@@ -112,6 +114,28 @@ local HashGridService = HashGrid.new(EcsStorage.GetStorage())
 local PlayerInstance = Player.new()
 PlayerInstance:Initialize()
 
+local OopLinkerInstance = OopLinker.new(EcsStorage.GetStorage())
+OopLinkerInstance:ConnectEntityFreed(EcsStorage.EntityFreed)
+
+local TestSprite: SpriteGameObject.SpriteGameObject? = nil
+local TestSpriteAngle = 0
+local TEST_SPRITE_CENTER = Vector3.new(0, 6, -14)
+local TEST_SPRITE_RADIUS = 6
+local TEST_SPRITE_SPEED = 1.5
+
+task.spawn(function()
+	local CreatedSprite = SpriteGameObject.new({
+		Position = TEST_SPRITE_CENTER + Vector3.new(TEST_SPRITE_RADIUS, 0, 0),
+		Size = Vector3.new(5, 5, 1),
+		TextureUrl = "rbxassetid://106274802885406",
+		TextureName = "TestOrbitSprite",
+		BillboardMode = "Cylindrical",
+	})
+	OopLinkerInstance:AddStandaloneOopObject(CreatedSprite)
+	TestSprite = CreatedSprite
+	print("[Main] Spawned TestOrbitSprite | TextureId:", CreatedSprite:GetTextureId(), "| Loaded:", CreatedSprite:GetTextureBuffer() ~= nil)
+end)
+
 -- Combat first, it connects its listener and then asks the server for everyones health
 Combat.Initialize()
 HealthBar.Initialize()
@@ -122,6 +146,16 @@ RunService.RenderStepped:Connect(function(dt: number)
 
 	debug.profilebegin("EcsStorage_UpdateMovingParts")
 	EcsStorage.UpdateMovingParts()
+	if TestSprite then
+		TestSpriteAngle += dt * TEST_SPRITE_SPEED
+		local Offset = Vector3.new(
+			math.cos(TestSpriteAngle) * TEST_SPRITE_RADIUS,
+			0,
+			math.sin(TestSpriteAngle) * TEST_SPRITE_RADIUS
+		)
+		TestSprite:SetPosition(TEST_SPRITE_CENTER + Offset)
+		TestSprite:SetDirection(Vector3.new(-math.sin(TestSpriteAngle), 0, math.cos(TestSpriteAngle)))
+	end
 	debug.profileend()
 
 	debug.profilebegin("Player_Step_NoBvh")
@@ -159,16 +193,6 @@ RunService.RenderStepped:Connect(function(dt: number)
 	local CameraCFrame = CameraStore.GetCameraTable().CameraCFrame
 	local QueryPosition = CameraCFrame.Position + CameraCFrame.LookVector * CAMERA_QUERY_DISTANCE
 
-	local boundsids = Box.GetPartsInBounds(QueryPosition, 20, HashGridService) -- showing it works
-	for i = 1, #boundsids do
-		local numba = boundsids[i]
-	end
-
-	if BvhRoot then
-		local Hit = BVH.raycast(BvhRoot, CameraCFrame.Position, CameraCFrame.LookVector)
-		if Hit then
-		end
-	end
 	debug.profileend()
 
 	debug.profileend()

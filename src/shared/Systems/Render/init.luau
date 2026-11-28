@@ -33,6 +33,7 @@ const TextureTable = require(RenderRoot:WaitForChild("Texture"):WaitForChild("Te
 const RenderEntityStageHelper = require(ControllerFolder:WaitForChild("RenderEntityStageHelper"))
 const RenderWorkerGateway = require(ControllerFolder:WaitForChild("RenderWorkerGateway"))
 const WorkerPartitionHelper = require(ControllerFolder:WaitForChild("WorkerPartitionHelper"))
+const QuadRenderer = require(script:WaitForChild("QuadRenderer"))
 
 -- Configs --
 const DEFAULT_WIDTH = RenderConfig.RenderWidth :: number
@@ -127,9 +128,13 @@ export type RenderObject = {
 	RowWorkDiff: buffer,
 	CumulativeWork: buffer,
 	RowToWorker: buffer,
+	PixelBuffer: buffer?,
+	ZBuffer: buffer?,
 	SyncFrameBuffer: buffer?,
 	SyncFrameBufferBytes: number,
 	SyncBandInput: TileRasterizerMath.BandRenderInput,
+	QuadRenderer: QuadRenderer.QuadRenderer,
+	OnFrameComplete: ((self: RenderObject) -> ())?,
 	Init: (self: RenderObject, TargetParent: Instance?, BindWorkers: boolean?) -> (),
 	DrawFrame: (
 		self: RenderObject,
@@ -190,12 +195,20 @@ local function syncViewportAspect(self: RenderObject, ActiveCamera: Camera?)
 	resizeRenderer(self, TargetWidth, TargetHeight)
 end
 
-local function ensureSyncFrameBuffer(self: RenderObject, ByteLength: number): buffer
-	if self.SyncFrameBuffer == nil or self.SyncFrameBufferBytes ~= ByteLength then
-		self.SyncFrameBuffer = buffer.create(ByteLength)
+local function ensureFrameBuffers(self: RenderObject, ByteLength: number): (buffer, buffer)
+	if
+		self.PixelBuffer == nil
+		or self.ZBuffer == nil
+		or self.SyncFrameBufferBytes ~= ByteLength
+	then
+		const NewPixelBuf = buffer.create(ByteLength)
+		const NewZBuf = buffer.create(ByteLength)
+		self.PixelBuffer = NewPixelBuf
+		self.ZBuffer = NewZBuf
+		self.SyncFrameBuffer = NewPixelBuf
 		self.SyncFrameBufferBytes = ByteLength
 	end
-	return self.SyncFrameBuffer :: buffer
+	return self.PixelBuffer :: buffer, self.ZBuffer :: buffer
 end
 
 local function areWorkersReady(WorkerActors: { Actor }): boolean
@@ -212,11 +225,20 @@ local function areWorkersReady(WorkerActors: { Actor }): boolean
 end
 
 local function uploadSyncClearFrame(self: RenderObject, Width: number, Height: number)
+	const ByteLength = Width * Height * 4 :: number
+	const ClearBuf, ClearZBuf = ensureFrameBuffers(self, ByteLength)
+	buffer.copy(ClearBuf, 0, BufferHelper.EnsureClearTemplate(ByteLength), 0, ByteLength)
+	buffer.fill(ClearZBuf, 0, 0, ByteLength)
+
+	debug.profilebegin("QuadRenderer_Composite")
+	self.QuadRenderer:Composite(self)
+	debug.profileend()
+	if self.OnFrameComplete then
+		self.OnFrameComplete(self)
+	end
+
 	const ActiveImg = self.EditableImage
 	if ActiveImg then
-		const ByteLength = Width * Height * 4 :: number
-		const ClearBuf = ensureSyncFrameBuffer(self, ByteLength)
-		buffer.copy(ClearBuf, 0, BufferHelper.EnsureClearTemplate(ByteLength), 0, ByteLength)
 		ActiveImg:WritePixelsBuffer(Vector2.zero, self.ImageSize, ClearBuf)
 	end
 
@@ -245,7 +267,7 @@ local function rasterizeSynchronously(
 	self.LastStagedTriangleCount = UntexCount + TexCount
 
 	const FrameBytes = Width * Height * 4 :: number
-	const SyncBuf = ensureSyncFrameBuffer(self, FrameBytes)
+	const SyncBuf, SyncZBuf = ensureFrameBuffers(self, FrameBytes)
 	const BandInput = self.SyncBandInput
 	BandInput.UntexBuf = self.StageOutput.UntexTris
 	BandInput.UntexBytes = UntexCount * UNTEXTURED_STRIDE
@@ -257,9 +279,17 @@ local function rasterizeSynchronously(
 	BandInput.ActiveWidth = Width
 	BandInput.ActiveHeight = Height
 	BandInput.BandPixelBuf = SyncBuf
+	BandInput.BandZBuf = SyncZBuf
 	BandInput.BandStartY = 0
 	BandInput.BandEndY = Height - 1
 	TileRasterizerMath.RasterizeBandDual(BandInput)
+
+	debug.profilebegin("QuadRenderer_Composite")
+	self.QuadRenderer:Composite(self)
+	debug.profileend()
+	if self.OnFrameComplete then
+		self.OnFrameComplete(self)
+	end
 
 	const ActiveImg = self.EditableImage
 	if ActiveImg then
@@ -357,7 +387,10 @@ local function handleBandReturned(
 	WorkerCpuTime: number,
 	UploadCpuTime: number,
 	BandStartY: number?,
-	BandEndY: number?
+	BandEndY: number?,
+	BandWidth: number?,
+	BandPixelSlice: buffer?,
+	BandZSlice: buffer?
 )
 	if WorkerCpuTime > self.MaxWorkerCpuTime then
 		self.MaxWorkerCpuTime = WorkerCpuTime
@@ -372,6 +405,22 @@ local function handleBandReturned(
 			end
 		end
 	end
+
+	if BandStartY ~= nil and BandEndY ~= nil and BandStartY <= BandEndY then
+		const ActiveW = BandWidth or self.ActiveFrameWidth
+		const FrameBytes = ActiveW * self.ActiveFrameHeight * 4 :: number
+		const PixelBuf, ZBuf = ensureFrameBuffers(self, FrameBytes)
+		const BandBytes = (BandEndY - BandStartY + 1) * ActiveW * 4 :: number
+		const DstOff = BandStartY * ActiveW * 4 :: number
+
+		if BandPixelSlice and buffer.len(BandPixelSlice) >= BandBytes then
+			buffer.copy(PixelBuf, DstOff, BandPixelSlice, 0, BandBytes)
+		end
+		if BandZSlice and buffer.len(BandZSlice) >= BandBytes then
+			buffer.copy(ZBuf, DstOff, BandZSlice, 0, BandBytes)
+		end
+	end
+
 	self.UploadCpuTime += UploadCpuTime
 	self.Received += 1
 	if self.Received < self.ExpectedWorkers then
@@ -383,6 +432,21 @@ local function handleBandReturned(
 		self.WorkerRasterCpuTimes,
 		self.ExpectedWorkers
 	)
+
+	debug.profilebegin("QuadRenderer_Composite")
+	self.QuadRenderer:Composite(self)
+	debug.profileend()
+	if self.OnFrameComplete then
+		self.OnFrameComplete(self)
+	end
+
+	const ActiveImg = self.EditableImage
+	const FinalPixelBuf = self.PixelBuffer
+	if ActiveImg and FinalPixelBuf then
+		const UploadStart = os.clock() :: number
+		ActiveImg:WritePixelsBuffer(Vector2.zero, Vector2.new(self.ActiveFrameWidth, self.ActiveFrameHeight), FinalPixelBuf)
+		self.UploadCpuTime += os.clock() - UploadStart
+	end
 
 	const ActiveLabel = self.ImageLabel
 	const ActiveImageSize = self.ImageSize
@@ -554,6 +618,8 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 		RowWorkDiff = RowWorkDiff,
 		CumulativeWork = buffer.create(DEFAULT_HEIGHT * 4),
 		RowToWorker = RowToWorker,
+		PixelBuffer = nil :: buffer?,
+		ZBuffer = nil :: buffer?,
 		SyncFrameBuffer = nil :: buffer?,
 		SyncFrameBufferBytes = 0,
 		SyncBandInput = {
@@ -567,9 +633,12 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 			ActiveWidth = Width,
 			ActiveHeight = Height,
 			BandPixelBuf = EmptyBuf,
+			BandZBuf = nil :: buffer?,
 			BandStartY = 0,
 			BandEndY = Height - 1,
 		},
+		QuadRenderer = QuadRenderer.New(),
+		OnFrameComplete = nil :: ((self: RenderObject) -> ())?,
 	}
 
 	const UntypedRenderer: any = setmetatable(RawRenderer, Renderer)
@@ -628,9 +697,22 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 				WorkerCpuTime: number,
 				UploadCpuTime: number,
 				BandStartY: number?,
-				BandEndY: number?
+				BandEndY: number?,
+				BandWidth: number?,
+				BandPixelSlice: buffer?,
+				BandZSlice: buffer?
 			)
-				handleBandReturned(self, FrameId, WorkerCpuTime, UploadCpuTime, BandStartY, BandEndY)
+				handleBandReturned(
+					self,
+					FrameId,
+					WorkerCpuTime,
+					UploadCpuTime,
+					BandStartY,
+					BandEndY,
+					BandWidth,
+					BandPixelSlice,
+					BandZSlice
+				)
 			end,
 			function(): (number, EditableImage?)
 				return self.CurrentFrame, self.EditableImage
@@ -857,6 +939,7 @@ function Renderer.Destroy(self: RenderObject)
 		self.EditableImage:Destroy()
 		self.EditableImage = nil
 	end
+	self.QuadRenderer:Destroy()
 end
 
 return Renderer

@@ -58,6 +58,7 @@ export type BandRenderInput = {
 	ActiveWidth: number,
 	ActiveHeight: number,
 	BandPixelBuf: buffer,
+	BandZBuf: buffer?,
 	BandStartY: number,
 	BandEndY: number,
 }
@@ -902,6 +903,8 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 	end
 
 	const BandPixelBuf = Input.BandPixelBuf
+	const BandZBuf = Input.BandZBuf
+	const ExportZ = BandZBuf ~= nil
 	const BandHeight = BandEndY - BandStartY + 1
 	const BandRowStride = ActiveWidth * 4
 	const BandByteLength = BandHeight * BandRowStride
@@ -909,6 +912,9 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 	-- no triangles at all, just clear the band and bail
 	if Input.UntexBytes <= 0 and Input.TexBytes <= 0 then
 		buffer.copy(BandPixelBuf, 0, BufferHelper.EnsureClearTemplate(BandByteLength), 0, BandByteLength)
+		if BandZBuf then
+			buffer.fill(BandZBuf, 0, 0, BandByteLength)
+		end
 		return
 	end
 
@@ -930,6 +936,9 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 	if BinCursor <= 0 then
 		-- triangles existed but none landed in this band
 		buffer.copy(BandPixelBuf, 0, BufferHelper.EnsureClearTemplate(BandByteLength), 0, BandByteLength)
+		if BandZBuf then
+			buffer.fill(BandZBuf, 0, 0, BandByteLength)
+		end
 		return
 	end
 
@@ -965,6 +974,9 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 		end
 		if not RowAnyEntry then
 			buffer.copy(BandPixelBuf, BandStripOff, ClearStripTemplate, 0, TileH * BandRowStride)
+			if BandZBuf then
+				buffer.fill(BandZBuf, BandStripOff, 0, TileH * BandRowStride)
+			end
 			continue
 		end
 
@@ -975,9 +987,17 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 			const FirstEntry = buffer.readi32(TileHead, (RowTileBase + Tx) * 4)
 			if FirstEntry < 0 then
 				local DstOff = BandStripOff + TileX0 * 4
-				for _ = 0, TileH - 1 do
-					buffer.copy(BandPixelBuf, DstOff, TileClearTemplate, 0, TileRowBytes)
-					DstOff += BandRowStride
+				if BandZBuf then
+					for _ = 0, TileH - 1 do
+						buffer.copy(BandPixelBuf, DstOff, TileClearTemplate, 0, TileRowBytes)
+						buffer.fill(BandZBuf, DstOff, 0, TileRowBytes)
+						DstOff += BandRowStride
+					end
+				else
+					for _ = 0, TileH - 1 do
+						buffer.copy(BandPixelBuf, DstOff, TileClearTemplate, 0, TileRowBytes)
+						DstOff += BandRowStride
+					end
 				end
 				continue
 			end
@@ -1052,7 +1072,7 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 					if not FullCover then
 						buffer.copy(TilePixelBuf, 0, TileClearTemplate, 0, TileBytes)
 					end
-					if HasMoreEntries and not FullCover then
+					if (HasMoreEntries or ExportZ) and not FullCover then
 						buffer.fill(TileZBuf, 0, 0, TileBytes)
 					end
 					HasDrawnInTile = true
@@ -1060,7 +1080,7 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 
 				Tri.FullCover = FullCover
 				Tri.SkipZTest = SkipZTest
-				Tri.SkipZWrite = not HasMoreEntries -- last triangle in the tile, nobody reads Z after this
+				Tri.SkipZWrite = (not HasMoreEntries) and (not ExportZ)
 				Tri.E0, Tri.E1, Tri.E2 = E0, E1, E2
 				Tri.E0StepX, Tri.E1StepX, Tri.E2StepX = E0StepX, E1StepX, E2StepX
 				Tri.E0StepY, Tri.E1StepY, Tri.E2StepY = E0StepY, E1StepY, E2StepY
@@ -1100,15 +1120,32 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 			local DstOff = BandStripOff + TileX0 * 4
 			if HasDrawnInTile then
 				local SrcOff = 0
-				for _ = 0, TileH - 1 do
-					buffer.copy(BandPixelBuf, DstOff, TilePixelBuf, SrcOff, TileRowBytes)
-					SrcOff += TileRowBytes
-					DstOff += BandRowStride
+				if BandZBuf then
+					for _ = 0, TileH - 1 do
+						buffer.copy(BandPixelBuf, DstOff, TilePixelBuf, SrcOff, TileRowBytes)
+						buffer.copy(BandZBuf, DstOff, TileZBuf, SrcOff, TileRowBytes)
+						SrcOff += TileRowBytes
+						DstOff += BandRowStride
+					end
+				else
+					for _ = 0, TileH - 1 do
+						buffer.copy(BandPixelBuf, DstOff, TilePixelBuf, SrcOff, TileRowBytes)
+						SrcOff += TileRowBytes
+						DstOff += BandRowStride
+					end
 				end
 			else
-				for _ = 0, TileH - 1 do
-					buffer.copy(BandPixelBuf, DstOff, TileClearTemplate, 0, TileRowBytes)
-					DstOff += BandRowStride
+				if BandZBuf then
+					for _ = 0, TileH - 1 do
+						buffer.copy(BandPixelBuf, DstOff, TileClearTemplate, 0, TileRowBytes)
+						buffer.fill(BandZBuf, DstOff, 0, TileRowBytes)
+						DstOff += BandRowStride
+					end
+				else
+					for _ = 0, TileH - 1 do
+						buffer.copy(BandPixelBuf, DstOff, TileClearTemplate, 0, TileRowBytes)
+						DstOff += BandRowStride
+					end
 				end
 			end
 		end

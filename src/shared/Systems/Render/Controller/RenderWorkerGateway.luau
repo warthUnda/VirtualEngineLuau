@@ -149,7 +149,10 @@ function RenderWorkerGateway.InitializeWorkers(
 		WorkerCpuTime: number,
 		UploadCpuTime: number,
 		BandStartY: number?,
-		BandEndY: number?
+		BandEndY: number?,
+		BandWidth: number?,
+		BandPixelSlice: buffer?,
+		BandZSlice: buffer?
 	) -> (),
 	GetActiveFrameAndImage: () -> (number, EditableImage?)
 ): ({ Actor }, Folder?, { RBXScriptConnection })
@@ -187,25 +190,24 @@ function RenderWorkerGateway.InitializeWorkers(
 				BandEndY: number,
 				BandWidth: number,
 				WorkerComputeSeconds: number?,
-				WorkerUploadSeconds: number?
+				WorkerUploadSeconds: number?,
+				BandZSlice: buffer?
 			)
-				const ActiveFrameId: number, ActiveImg: EditableImage? = GetActiveFrameAndImage()
+				const ActiveFrameId: number = GetActiveFrameAndImage()
 				if FrameId ~= ActiveFrameId then
 					return
 				end
 
-				local UploadElapsed = (WorkerUploadSeconds or 0) :: number
-				if ActiveImg and BandStartY <= BandEndY and buffer.len(BandPixelSlice) > 0 then
-					const UploadStart = os.clock() :: number
-					const BandHeight = BandEndY - BandStartY + 1 :: number
-					ActiveImg:WritePixelsBuffer(
-						Vector2.new(0, BandStartY),
-						Vector2.new(BandWidth, BandHeight),
-						BandPixelSlice
-					)
-					UploadElapsed += os.clock() - UploadStart
-				end
-				OnBandReturned(FrameId, (WorkerComputeSeconds or 0) :: number, UploadElapsed, BandStartY, BandEndY)
+				OnBandReturned(
+					FrameId,
+					(WorkerComputeSeconds or 0) :: number,
+					(WorkerUploadSeconds or 0) :: number,
+					BandStartY,
+					BandEndY,
+					BandWidth,
+					BandPixelSlice,
+					BandZSlice
+				)
 			end
 		)
 	)

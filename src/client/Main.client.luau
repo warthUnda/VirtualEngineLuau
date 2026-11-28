@@ -118,20 +118,44 @@ HealthBar.Initialize()
 HashGridService:Rebuild(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 
 RunService.RenderStepped:Connect(function(dt: number)
+	debug.profilebegin("Main_RenderStepped")
+
+	debug.profilebegin("EcsStorage_UpdateMovingParts")
 	EcsStorage.UpdateMovingParts()
+	debug.profileend()
+
+	debug.profilebegin("Player_Step_NoBvh")
 	PlayerInstance:Step(dt)
+	debug.profileend()
+
+	debug.profilebegin("Renderer_DrawFrame_1")
 	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
+	debug.profileend()
+
+	debug.profilebegin("Sun_Step")
 	Sun.Step(dt, RendererInstance, EcsStorage.GetStorage(), EcsStorage.GetEntityCount()) -- NEW, after DrawFrame
+	debug.profileend()
 
 	if BvhDirty then
+		debug.profilebegin("BVH_Rebuild")
 		BvhRoot = BuildBvhFromStorage()
 		BvhDirty = false
+		debug.profileend()
 	end
 
+	debug.profilebegin("Player_Step_Bvh")
 	PlayerInstance:Step(dt, BvhRoot)
-	CameraService:Step()
-	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
+	debug.profileend()
 
+	debug.profilebegin("CameraService_Step")
+	CameraService:Step()
+	debug.profileend()
+
+	debug.profilebegin("Renderer_DrawFrame_2")
+	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
+	debug.profileend()
+
+	debug.profilebegin("SpatialQueries")
 	local CameraCFrame = CameraStore.GetCameraTable().CameraCFrame
 	local QueryPosition = CameraCFrame.Position + CameraCFrame.LookVector * CAMERA_QUERY_DISTANCE
 
@@ -145,4 +169,7 @@ RunService.RenderStepped:Connect(function(dt: number)
 		if Hit then
 		end
 	end
+	debug.profileend()
+
+	debug.profileend()
 end)

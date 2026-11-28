@@ -4,9 +4,9 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Bvh = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems"):WaitForChild("Bvh"))
-local MovementApplier = require(script.MovementApplier)
-
-local MOVE_SPEED = 16
+local PhysicsFolder = script:WaitForChild("Physics")
+local MovementApplier = require(PhysicsFolder:WaitForChild("Controller"):WaitForChild("MovementApplier"))
+local PlayerPhysics = require(PhysicsFolder:WaitForChild("Core"):WaitForChild("PlayerPhysics"))
 
 export type PlayerData = {
 	Position: Vector3,
@@ -65,14 +65,14 @@ function Player:Step(dt: number, BvhRoot: Bvh.Node?)
 		return
 	end
 
-	local moveDir, upOffset = MovementApplier.Step(SingletonData.Position, BvhRoot)
-	if moveDir.Magnitude > 0 then
-		SingletonData.Direction = moveDir
-		SingletonData.Position += moveDir * MOVE_SPEED * dt
-	end
+	local moveDir = MovementApplier.Step(SingletonData.Position, BvhRoot)
+	local newPosition, resolvedDir = PlayerPhysics.ApplyMovement(SingletonData.Position, moveDir, dt, BvhRoot)
+	SingletonData.Position = newPosition
 
-	if upOffset > 0 then
-		SingletonData.Position += Vector3.new(0, upOffset, 0)
+	if resolvedDir.Magnitude > 0 then
+		SingletonData.Direction = resolvedDir
+	elseif moveDir.Magnitude > 0 then
+		SingletonData.Direction = moveDir
 	end
 end
 

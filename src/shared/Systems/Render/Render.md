@@ -1,47 +1,14 @@
-# Software Rasterization & Parallel Rendering Pipeline
+# Render System (`src/shared/Systems/Render/`)
 
-## Classification & Domain Terminology
-- **Domain:** Real-Time Software 3D Rasterizer & Graphics Engine (Client-Sided)
-- **Subsystem:** 2-Pass Parallel Actor Geometry & 2D `32×32` Tile-Based Rasterizer
-- **Raster Architecture:** Dual-Stream (`32B` untextured / `64B` textured, aligned) 2D `32×32` L1-Tile Rasterizer with Conservative Tile Hi-Z (`TileMinZ`/`TileMaxZ`) and Direct Per-Band `EditableImage:WritePixelsBuffer` Upload
-- **Clipping Model:** 6-Bit Outcode Masked 3D Camera-Space Sutherland-Hodgman Polygon Clipping
+## Pipeline Stages
 
----
-
-## Module Layout (`src/shared/Systems/Render/`)
-
-- **Root (`init.luau`):**
-  - `init.luau` (`Renderer`) — Renderer lifecycle (`Renderer.New`, `Init`, `DrawFrame`, `Destroy`), viewport aspect syncing, camera/guardband plane caching, synchronous warmup fallback, and 2-pass parallel frame dispatch.
-- **Core (`Core/`):**
-  - `VerticeFile.luau` — Built-in shape meshes (`0=Cube`, `1=Sphere`, `2=Cylinder`, `3=Triangle`, `4=Plane`), prebuilt `ShapeData`, `MaxShapeVertices`, and ID/name translators (`GetShapeName`, `GetShapeId`, `GetShapeData`).
-  - `RenderMath.luau` — Camera-space OBB/vertex projection (`TransformShapeCameraVertices`) and outcode-masked 3D polygon clipper (`ClipAndProjectFace` with `CameraFrame`/`ClipScratch` structs).
-  - `MathModule.luau` — Sutherland-Hodgman UV polygon clipper (`ClipPolygonUV`).
-  - `TileRasterizerMath.luau` — Unified 2D `32×32` tile binner, 16-slot L1 pre-shaded texture ring cache (`GetShadedTexture`), hoisted untextured/textured rasterizers (`RasterizeUntexturedTile`, `RasterizeTexturedTile`, `DrawPreShadedSpan`), and conservative Tile Hi-Z (`RasterizeBandDual` via `BandRenderInput`, `SpanDrawInput`, `TileTriInput` structs).
-  - `BufferHelper.luau` — Preallocated clear template helper (`EnsureClearTemplate`).
-- **Controller & Workers (`Controller/`, `Worker/`):**
-  - `RenderWorkerGateway.luau` — Self-bootstrapped worker Actor pool (`RenderWorkers` under `LocalPlayer.PlayerScripts`), display GUI/`EditableImage` creation, `BindableEvent` worker return wiring, and direct per-band `EditableImage:WritePixelsBuffer` upload.
-  - `RenderEntityStageHelper.luau` — Geometry staging (8-corner cube fast path, OBB all-inside path, and general shape clipping) parameterized via `CameraFrame`, `EntitySlice`, `StageScratch`, and `StageOutput` structs.
-  - `WorkerPartitionHelper.luau` — Scanline work recording, adaptive row-band partitioning (`PartitionWorkerBands`, `UpdateAdaptiveBandWeights`), and dual-stream chunk scattering (`ScatterDualChunksToWorkers` via `ScatterRequest`).
-  - `ParallelWorker.client.luau` — Parallel `Actor` worker script executing `"Stage Entities"` and `"Execute Rendering"` with reused per-worker struct contexts and zero per-frame band/chunk heap allocations.
-- **Texture (`Texture/`):**
-  - `TextureTable.luau` — Thread-safe texture registry (`RegisterUrl`, `RegisterEntryWithId`) and nearest-neighbor RGBA resampler (`ResampleTextureBuffer`) decoding assets into `64×64` buffers.
-
----
-
-## End-to-End Frame Lifecycle
-
-```
-EcsStorage (VirtualEngine EcsTypes.EcsStorageTable)
-   │
-   ▼  [Main.client.luau -> Renderer:DrawFrame(Storage, EntityCount)]
-   ├─ EntityCount <= ParallelStageEntityThreshold (default 2000): Single-pass Controller StageEntitiesDual()
-   └─ EntityCount >  ParallelStageEntityThreshold: Parallel Pass-1 "Stage Entities" → "StageReturnEvent"
-   │
-   ▼  WorkerPartitionHelper.PartitionWorkerBands() + ScatterDualChunksToWorkers()
-   │
-   ▼  [Raster Dispatch] RenderWorkerGateway.DispatchTileBands()
-ParallelWorker ("Execute Rendering") → TileRasterizerMath.RasterizeBandDual()
-   │  Bins triangles into 32×32 tiles → Hi-Z test → Untex/Tex tile raster → CachedBandSlice
-   │  task.synchronize() → TargetEditableImage:WritePixelsBuffer(...) directly in worker
-   ▼  "BandReturnEvent" (scalar timings only) → Renderer (handleBandReturned)
-```
+1. **SAH Frustum Culling & Virtual Subdivision (`Core/EntityBvh.luau`, `Core/ViewCulling.luau`)**:
+   - Incremental SAH BVH frustum query (`EntityBvh.Cull`) preserves `CullBvh.Visible` for `Shadows.Stage`.
+   - `ViewCulling.PackFrontToBack` filters behind-dominant-occluder entities, virtually subdivides camera-spanning `Plane` surfaces (`<= 16`), and sorts front-to-back (`1/Z` early-Z maximize).
+2. **Dual-Stream Geometry & Shadow Staging (`Controller/RenderEntityStageHelper.luau`, `Controller/RenderCubeStageHelper.luau`, `Controller/Shadows.luau`)**:
+   - Dedicated inline cube fast-path (`IsIdentityAxis` view-column shortcut, Cohen-Sutherland 6-plane outcode trivial-accept/reject, sub-pixel screen cull).
+   - Emits `32B` untextured and `64B` perspective-correct textured triangle streams, colored by `Night.luau` RGB directional/ambient lighting.
+3. **Parallel Billboard Sprite Staging (`QuadRenderer.luau`, `QuadRendererHelper.luau`)**:
+   - Projects visible `SpriteGameObject` instances into sorted `56B` flat-buffer records and contributes scanline costs into `RowWorkDiff` so sky-skip dirty tracking never leaves sprite trails.
+4. **Adaptive Band Partitioning & Parallel Tile Rasterization (`Controller/WorkerPartitionHelper.luau`, `Core/TileRasterizerMath.luau`, `Worker/ParallelWorker.client.luau`)**:
+   - `32x32` tile binning with trivial-accept interior 4-pixel unrolled inner loops, `8x8` affine UV sub-spans, `32x32` Z-order Morton mipmaps, transparent sky clear (`PACKED_CLEAR_COLOR = 0`), parallel Y-band sprite depth-testing, and direct per-worker `EditableImage:WritePixelsBuffer` uploads (zero 8 MB main-thread pixel/Z copy).

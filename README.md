@@ -1,98 +1,40 @@
-# Antigravity Engine: High-Performance Software Renderer & Systems Pipeline
+# VirtualEngine: Parallel Software Renderer & Data-Oriented Systems Engine
 
-## Classification & Architecture Overview
-- **Engine Type:** Deterministic High-Throughput Software 3D Rasterizer & Physics Engine
-- **Target Platform:** Roblox / Luau Native Compilation (`--!native`, `--!optimize 2`)
-- **Memory Paradigm:** Data-Oriented Contiguous Memory Byte Buffers with Zero-Allocation Frame Loops
-- **Throughput Profile:** 600×600 Native Resolution at 60 FPS (~21.6 Million Pixel Evaluations/sec)
-- **Concurrency Architecture:** Multi-Actor Worker Slicing via Parallel Luau VM Threading
-
----
-
-## Architectural Data Flow
-
-```mermaid
-flowchart TD
-    subgraph Server ["Server Architecture"]
-        ServerECS["Contiguous Memory ECS<br/>(Position, Size, Direction, Properties, Visual Buffers)"]
-        ServerPhysics["Deterministic Physics & Kinematics<br/>(Sub-Stepped SAT OBB Solver)"]
-        ServerBVH["Spatial Acceleration BVH<br/>(Raycasting & AABB Queries)"]
-        Replicator["Interest Culler & Delta Serializer<br/>(View-Cone Culling & Packed Deltas)"]
-
-        ServerECS --> ServerPhysics
-        ServerECS --> ServerBVH
-        ServerECS --> Replicator
-    end
-
-    subgraph Network ["Replication Layer"]
-        RemoteEvent["Compact Binary Delta Payloads<br/>(Zero Dynamic Table Garbage)"]
-        Replicator --> RemoteEvent
-    end
-
-    subgraph Client ["Client Architecture"]
-        ClientReceiver["Replication Receiver<br/>(Persistent Local Slot Mapping)"]
-        ClientStorage["Client Render ECS Buffers"]
-        CameraModule["Camera Basis Matrix & Frustum Store"]
-        ViewCull["Frustum & Radial Culler"]
-        WorkerPool["Parallel Worker Actors<br/>(Sutherland-Hodgman Clipping & Barycentric Edge Functions)"]
-        Compositor["Render Controller & Frame Compositor<br/>(32-bit Floating-Point Z-Buffer)"]
-
-        RemoteEvent --> ClientReceiver
-        ClientReceiver --> ClientStorage
-        ClientStorage --> ViewCull
-        CameraModule --> ViewCull
-        ViewCull --> WorkerPool
-        WorkerPool --> Compositor
-    end
-```
+## Overview
+- **Target Platform:** Roblox / Luau Native Compilation (`--!strict`, `--!native`, `--!optimize 2`)
+- **Memory Model:** Contiguous `buffer`-backed Entity Component System (ECS), buffer-backed BVH trees, and zero-allocation hot loops
+- **Parallel Rendering:** Dual-stream (`32B` untextured / `64B` perspective-correct textured) tile rasterizer + parallel Y-band billboard `QuadRenderer` with direct worker `EditableImage:WritePixelsBuffer` uploads and dirty-sky scanline skipping
+- **Dual-Mode Execution (`EcsConfigs.ReplicationEnabled`):** Supports both standalone client `Workspace` ingestion (`false`) and server-authoritative frustum-culled binary delta streaming (`true`)
 
 ---
 
-## Subsystem Documentation Directory
+## System & SubSystem Directory
 
-For in-depth architectural mechanisms, mathematical formulations, and API specifications, explore the system-level guides:
-
-| Subsystem | Location | Description |
+### Core Engine Pillars (`src/shared/Systems/`)
+| System | Documentation / Entry | Highlights |
 | :--- | :--- | :--- |
-| **Software Rasterization Pipeline** | [`Render.md`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/shared/Utilities/Render/Render.md) | Sutherland-Hodgman clipping, 2D barycentric edge functions, Z-buffering, and multi-Actor worker parallelization. |
-| **Physics & Kinematics** | [`Physics.md`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/shared/Utilities/Physics/Physics.md) | Semi-implicit Euler sub-stepping, SAT OBB contact resolution, dynamic friction, and mass-weighted impulses. |
-| **BVH & Spatial Raycasting** | [`BVH.md`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/shared/Utilities/BVH/BVH.md) | Ray/OBB entry-exit interval solving, broadphase AABB bounding queries, and live dynamic OOP entity tracking. |
-| **Contiguous Memory ECS** | [`ECS.md`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/server/Objects/ObjectsECS/ECS.md) | Flat linear byte buffer layout, 32-bit property bitfield packing, and $O(1)$ free-list entity slot recycling. |
-| **Replication & Streaming** | [`Replication.md`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/server/Objects/Replication/Replication.md) | Observer view-cone culling, binary delta buffer compression, and persistent client-to-server slot ingestion. |
-| **Player Lifecycle Service** | [`Player.md`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/shared/Utilities/Player/Player.md) | Renderable ECS player entity registration, `DynamicObjectsList` OOP linking, 20-byte binary transform sync, and local self-collision suppression. |
-| **Control-Theory Resource Orchestrator** | [`ControllerTheory.md`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/shared/Utilities/ControllerTheory/ControllerTheory.md) | Closed-loop 60 FPS frame-budget PI/PD controller (60% Renderer / 40% Physics), residual `OtherSystemsFrameTime - TargetFrameTime` math, dynamic resolution scaling, and deterministic physics part striding. |
+| **Software Renderer & Sprites** | [`Render.md`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/shared/Systems/Render/Render.md) | SAH `EntityBvh` culling, front-to-back virtual plane subdivision, `32x32` tile binning, perspective-correct `8x8` affine sub-spans, planar `Shadows`, `Night` RGB lighting, and parallel Y-band `QuadRenderer`. |
+| **Contiguous ECS** | [`init.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/shared/Systems/Ecs/init.luau) | `Settings` bitfield packing `ALIVE`, `SHOULD_RENDER`, `HAS_OOP`, `SHAPE_ID` (`4b`), `TEXTURE_ID` (`8b`), and `OOP_ID` (`10b`) with O(1) free-slot recycling and dirty/version tracking. |
+| **Buffer Triangle BVH** | [`Bvh.md`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/shared/Systems/Bvh/Bvh.md) | Zero-table `32B`-node / `48B`-triangle flat-buffer median-split BVH with iterative near-child-first Möller-Trumbore raycasting (`BVH.BuildFromStorage`, `BVH.raycast`). |
+| **Spatial HashGrid** | [`init.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/shared/Systems/HashGrid/init.luau) | Contiguous spatial hash grid for fast broadphase neighborhood queries. |
+| **ControllerTheory** | [`ControllerTheory.md`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/shared/Systems/ControllerTheory/ControllerTheory.md) | Closed-loop 60 FPS PD + ceiling-probe budget controller driving `RenderingRep` (aspect-preserving resolution scale) and `AtmosphereShadowRep` (`Shadows` + `SkyOcclusion` budgets). |
+| **Binary Delta Replication** | [`Replication.md`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/shared/Systems/Replication/Replication.md) | Per-viewer frustum/occluder culling and `ReplicationCodec` (`24B` `[Right, Up]` basis + `0x20` handedness bit, zero `EventBus`). |
+
+### Engine SubSystems (`src/shared/SubSystems/`)
+- **`Camera/`**: First-person / orbital camera controller and `CameraStore`.
+- **`Player/`**: Raycast-based local player movement/collision (`init.luau`, `Collision.luau`) + multiplayer `PlayerService/` (`20B` state sync & `OopLinker` binding).
+- **`GameObject/`**: `SpriteGameObject` procedural/asset billboard sprites rendered in parallel by `QuadRenderer`.
+- **`OopLinker/`**: O(1) `AllocatedFlags` + `EntityIdByOopId` bridge between pure ECS buffers and Luau OOP objects.
+- **`Box/`**: Spatial box query helpers.
 
 ---
 
-## Codebase Organization & Navigation Conventions
+## Automated Verification & Build
 
-The codebase strictly follows standard architectural roles across directories:
-- **`Core/`**: Pure computational logic, mathematics, and data definitions without side effects.
-- **`Controller/`**: Active state execution, frame loops, and lifecycle coordination.
-- **`Scene/`**: Storage management, slot mapping, and resource cleanup.
-- **`*Helper.luau` / `*Math.luau`**: Modular extracted functions ensuring zero untracked closures in system orchestrators.
-
----
-
-## Test Suites & Verification
-
-The project includes dual-boundary automated test coverage executable directly within Roblox Studio or via TestEZ:
-
-- **Server Test Suite:** [`src/server/Tests/TestRunner.server.luau`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/server/Tests/TestRunner.server.luau)
-  - Specs: `BVH.spec.luau`, `ControllerTheory.spec.luau`, `ECS.spec.luau`, `Physics.spec.luau`, `Player.spec.luau`, `RenderMath.spec.luau`, `RenderTexture.spec.luau`, `Replication.spec.luau`, `ViewCulling.spec.luau`, `WorkerPartition.spec.luau`.
-- **Client Test Suite:** [`src/client/Tests/ClientTestRunner.client.luau`](file:///C:/Users/Startklar/Documents/Development/Roblox/CustomRenderer/src/client/Tests/ClientTestRunner.client.luau)
-  - Specs: `Camera.spec.luau`, `Cleaner.spec.luau`, `ClientInput.spec.luau`, `ControllerTheoryClient.spec.luau`, `PlayerClient.spec.luau`, `RenderService.spec.luau`, `ReplicationReceiver.spec.luau`, `ReplicationSender.spec.luau`.
-
----
-
-## Getting Started
-
-To build and sync the place using [Rojo](https://rojo.space/):
+- **Server TestEZ Runner:** [`TestRunner.server.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/server/Tests/TestRunner.server.luau)
+  - Specs: [`EcsAndOop.spec.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/server/Tests/Specs/EcsAndOop.spec.luau), [`SpatialSystems.spec.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/server/Tests/Specs/SpatialSystems.spec.luau), [`RenderAndSprites.spec.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/server/Tests/Specs/RenderAndSprites.spec.luau), [`ControllerTheory.spec.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/server/Tests/Specs/ControllerTheory.spec.luau), [`ReplicationAndSecurity.spec.luau`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/src/server/Tests/Specs/ReplicationAndSecurity.spec.luau)
+- **Security Review Board:** [`HUMAN_REVIEW_BOARD.md`](file:///C:/Users/Startklar/Documents/Development/Other/VirtualEngine/HUMAN_REVIEW_BOARD.md)
 
 ```bash
-# Build binary or XML place file
-rojo build -o "RobloxProjects.rbxlx"
-
-# Start live sync server
-rojo serve
+rojo build default.project.json -o "RobloxProjects.rbxlx"
 ```

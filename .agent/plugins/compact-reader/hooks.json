@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python ./scripts/skill_guard_hook.py",
+            "command": "python \"C:/Users/Startklar/Documents/Development/Other/VirtualEngine/.agent/plugins/compact-reader/scripts/skill_guard_hook.py\"",
             "timeout": 5
           }
         ]

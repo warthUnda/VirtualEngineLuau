@@ -1,9 +1,17 @@
--- everything the server checks about stuff the client sends lives here,
--- so when we add a new packet we reuse these instead of writing the checks again
+--!strict
+--!native
+--!optimize 2
 
-local Players = game:GetService("Players")
+--[=[
+	@class InputValidator
+	Centralized server-side anti-cheat boundary: token-bucket rate limiting,
+	NaN/Inf sanitization, buffer envelope bounds verification, entity ownership
+	checks, and automatic strike escalation.
+]=]
 
-local ValidationConfigs = require(script.Parent.ValidationConfigs)
+const Players = game:GetService("Players") :: Players
+
+const ValidationConfigs = require(script.Parent:WaitForChild("ValidationConfigs"))
 
 type Bucket = {
 	Tokens: number,
@@ -15,62 +23,91 @@ type StrikeState = {
 	WindowStart: number,
 }
 
--- both are cleaned up when the player leaves
-local Buckets: { [Player]: { [string]: Bucket } } = {}
-local Strikes: { [Player]: StrikeState } = {}
+const DEFAULT_MAX_COORDINATE = ValidationConfigs.MaxCoordinateMagnitude :: number
+const DEFAULT_MAX_PAYLOAD = ValidationConfigs.MaxPayloadBytes :: number
+
+const Buckets: { [Player]: { [string]: Bucket } } = {}
+const Strikes: { [Player]: StrikeState } = {}
+local Started = false :: boolean
 
 local InputValidator = {}
 
--- NaN is the only number that isn't equal to itself, so n == n catches it
-local function IsFinite(Number: number): boolean
+local function isFinite(Number: number): boolean
 	return Number == Number and math.abs(Number) ~= math.huge
 end
 
--- only logs, doesn't punish. for things that can happen to honest players too (like lag)
-function InputValidator.Reject(Player: Player, Reason: string)
+function InputValidator.IsFiniteNumber(Value: any, MaxAbs: number?): boolean
+	if type(Value) ~= "number" or not isFinite(Value) then
+		return false
+	end
+	if MaxAbs ~= nil and math.abs(Value) > MaxAbs then
+		return false
+	end
+	return true
+end
+
+function InputValidator.IsFiniteVector3(Vec: any, MaxAbs: number?): boolean
+	if typeof(Vec) ~= "Vector3" then
+		return false
+	end
+	const Limit = (MaxAbs or DEFAULT_MAX_COORDINATE) :: number
+	return isFinite(Vec.X) and isFinite(Vec.Y) and isFinite(Vec.Z)
+		and math.abs(Vec.X) <= Limit and math.abs(Vec.Y) <= Limit and math.abs(Vec.Z) <= Limit
+end
+
+function InputValidator.IsValidBufferSize(Payload: any, ExactBytes: number?, MinBytes: number?, MaxBytes: number?): boolean
+	if typeof(Payload) ~= "buffer" then
+		return false
+	end
+	const Len = buffer.len(Payload) :: number
+	if ExactBytes ~= nil then
+		return Len == ExactBytes
+	end
+	const Lower = (MinBytes or 1) :: number
+	const Upper = (MaxBytes or DEFAULT_MAX_PAYLOAD) :: number
+	return Len >= Lower and Len <= Upper
+end
+
+function InputValidator.Reject(PlayerObject: Player, Reason: string)
 	if ValidationConfigs.WarnOnReject then
-		warn("[InputValidator] dropped packet from " .. Player.Name .. ": " .. Reason)
+		warn("[InputValidator] dropped packet from " .. PlayerObject.Name .. ": " .. Reason)
 	end
 end
 
--- for stuff an honest client can NEVER send. too many of these and the player is kicked
-function InputValidator.Strike(Player: Player, Reason: string)
-	InputValidator.Reject(Player, Reason)
+function InputValidator.Strike(PlayerObject: Player, Reason: string)
+	InputValidator.Reject(PlayerObject, Reason)
 
-	local Now = os.clock()
-	local State = Strikes[Player]
+	const Now = os.clock() :: number
+	local State = Strikes[PlayerObject]
 	if not State or Now - State.WindowStart > ValidationConfigs.StrikeWindow then
 		State = { Count = 0, WindowStart = Now }
-		Strikes[Player] = State
+		Strikes[PlayerObject] = State
 	end
 
 	State.Count += 1
-
 	if ValidationConfigs.KickOnStrikes and State.Count >= ValidationConfigs.MaxStrikes then
-		Strikes[Player] = nil
-		Player:Kick(ValidationConfigs.KickMessage)
+		Strikes[PlayerObject] = nil
+		if typeof(PlayerObject) == "Instance" and PlayerObject.Parent == Players then
+			PlayerObject:Kick(ValidationConfigs.KickMessage)
+		end
 	end
 end
 
--- token bucket. returns false if the player is sending this packet too often
--- going over the limit also counts as a strike, an honest client throttles itself
-function InputValidator.CheckRate(Player: Player, PacketName: string): boolean
-	-- a packet can still arrive from someone who just left, don't make a bucket for them
-	if Player.Parent ~= Players then
+function InputValidator.CheckRate(PlayerObject: Player, PacketName: string): boolean
+	if typeof(PlayerObject) == "Instance" and PlayerObject.Parent ~= Players then
 		return false
 	end
 
-	local Limit = ValidationConfigs.RateLimits[PacketName]
+	const Limit = ValidationConfigs.RateLimits[PacketName]
 	if not Limit then
-		-- no limit set for this packet, nothing to enforce
 		return true
 	end
 
-	local Now = os.clock()
-	local PlayerBuckets = Buckets[Player]
+	const Now = os.clock() :: number
+	local PlayerBuckets = Buckets[PlayerObject]
 	if not PlayerBuckets then
 		PlayerBuckets = {}
-		Buckets[Player] = PlayerBuckets
+		Buckets[PlayerObject] = PlayerBuckets
 	end
 
 	local Bucket = PlayerBuckets[PacketName]
@@ -83,7 +120,7 @@ function InputValidator.CheckRate(Player: Player, PacketName: string): boolean
 	Bucket.LastRefill = Now
 
 	if Bucket.Tokens < 1 then
-		InputValidator.Strike(Player, "rate limit hit on " .. PacketName)
+		InputValidator.Strike(PlayerObject, "rate limit hit on " .. PacketName)
 		return false
 	end
 
@@ -91,28 +128,53 @@ function InputValidator.CheckRate(Player: Player, PacketName: string): boolean
 	return true
 end
 
--- returns the direction as a unit vector, or nil if it's garbage
+function InputValidator.ValidateBufferEnvelope(
+	PlayerObject: Player,
+	PacketName: string,
+	Payload: any,
+	ExactBytes: number?,
+	MinBytes: number?,
+	MaxBytes: number?
+): boolean
+	if not InputValidator.CheckRate(PlayerObject, PacketName) then
+		return false
+	end
+	if not InputValidator.IsValidBufferSize(Payload, ExactBytes, MinBytes, MaxBytes) then
+		InputValidator.Strike(PlayerObject, "invalid buffer envelope on " .. PacketName)
+		return false
+	end
+	return true
+end
+
+function InputValidator.ValidateEntityOwnership(PlayerObject: Player, RecordOwner: Player?, Reason: string?): boolean
+	if RecordOwner == nil or RecordOwner ~= PlayerObject then
+		InputValidator.Strike(PlayerObject, Reason or "unauthorized entity ownership")
+		return false
+	end
+	return true
+end
+
 function InputValidator.GetValidDirection(Direction: any): Vector3?
 	if typeof(Direction) ~= "Vector3" then
 		return nil
 	end
-
-	if not (IsFinite(Direction.X) and IsFinite(Direction.Y) and IsFinite(Direction.Z)) then
+	if not (isFinite(Direction.X) and isFinite(Direction.Y) and isFinite(Direction.Z)) then
 		return nil
 	end
-
-	-- honest clients send a unit vector (camera LookVector). a zero vector also fails here
 	if math.abs(Direction.Magnitude - 1) > ValidationConfigs.DirectionTolerance then
 		return nil
 	end
-
 	return Direction.Unit
 end
 
 function InputValidator.Start()
-	Players.PlayerRemoving:Connect(function(Player)
-		Buckets[Player] = nil
-		Strikes[Player] = nil
+	if Started then
+		return
+	end
+	Started = true
+	Players.PlayerRemoving:Connect(function(PlayerObject: Player)
+		Buckets[PlayerObject] = nil
+		Strikes[PlayerObject] = nil
 	end)
 end
 

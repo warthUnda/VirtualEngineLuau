@@ -1,141 +1,407 @@
-local EcsConfigs = require(game.ReplicatedStorage.Shared.Configs.EcsConfigs)
+--!strict
+--!native
+--!optimize 2
 
-local SettingsStride = EcsConfigs.SettingsStride
-local OopIdBitOffset = EcsConfigs.OopIdBitOffset
-local OopIdBitCount = EcsConfigs.OopIdBitCount
-local MaxOopObjects = EcsConfigs.MaxOopObjects
+-- Services --
+const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- settings layout (one u32 per entity)
--- bit 0       alive
--- bit 1       should render
--- bit 2       has oop object
--- bits 3-6    shape id (0 to 15)
--- bits 7-21   other flags
--- bits 22-31  oop id
-local ALIVE_BIT = 0
-local SHOULD_RENDER_BIT = 1
-local HAS_OOP_BIT = 2
-local SHAPE_ID_BIT_OFFSET = 3
-local SHAPE_ID_BIT_COUNT = 4
-local MAX_SHAPE_ID = bit32.lshift(1, SHAPE_ID_BIT_COUNT) - 1
+-- Libraries --
+const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
+const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
+const EcsBitfieldHelper = require(script:WaitForChild("EcsBitfieldHelper"))
 
-local ALIVE_MASK = bit32.lshift(1, ALIVE_BIT)
-local SHOULD_RENDER_MASK = bit32.lshift(1, SHOULD_RENDER_BIT)
-local HAS_OOP_MASK = bit32.lshift(1, HAS_OOP_BIT)
+-- Configs --
+const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
+const VISUAL_STRIDE = EcsConfigs.VisualStride :: number
+const POSITION_STRIDE = EcsConfigs.PositionStride :: number
+const ORIENTATION_STRIDE = EcsConfigs.OrientationStride :: number
+const DIRECTION_STRIDE = EcsConfigs.DirectionStride :: number
+const SIZE_STRIDE = EcsConfigs.SizeStride :: number
+const DEFAULT_MAX_ENTITIES = EcsConfigs.MaxEntities :: number
 
--- bits 0 to 21, everything under the oop id
-local FLAGS_MASK = bit32.lshift(1, OopIdBitOffset) - 1
+const ALIVE_BIT = 0 :: number
+const SHOULD_RENDER_BIT = 1 :: number
+const HAS_OOP_BIT = 2 :: number
 
--- what we keep when flags get rewritten: has oop bit + the oop id
-local OOP_LINK_MASK = bit32.bor(bit32.band(bit32.bnot(FLAGS_MASK), 0xFFFFFFFF), HAS_OOP_MASK)
+const SHAPE_ID_BIT_OFFSET = 3 :: number
+const SHAPE_ID_BIT_COUNT = 4 :: number
+const MAX_SHAPE_ID = bit32.lshift(1, SHAPE_ID_BIT_COUNT) - 1 :: number
 
--- old defaults for the other flags (bits 7, 10, 12, 15, 18, 20)
--- bits 2, 4 and 6 are 0 now since they're has oop and shape id
-local DEFAULT_OTHER_FLAG_BITS = { 7, 10, 12, 15, 18, 20 }
+const TEXTURE_ID_BIT_OFFSET = EcsConfigs.TextureIdBitOffset :: number
+const TEXTURE_ID_BIT_COUNT = EcsConfigs.TextureIdBitCount :: number
+const MAX_TEXTURE_ID = EcsConfigs.MaxTextureId :: number
 
-local DEFAULT_SETTINGS = bit32.bor(ALIVE_MASK, SHOULD_RENDER_MASK)
-for _, Bit in DEFAULT_OTHER_FLAG_BITS do
-	DEFAULT_SETTINGS = bit32.bor(DEFAULT_SETTINGS, bit32.lshift(1, Bit))
-end
+const OOP_ID_BIT_OFFSET = EcsConfigs.OopIdBitOffset :: number
+const OOP_ID_BIT_COUNT = EcsConfigs.OopIdBitCount :: number
+const MAX_OOP_OBJECTS = EcsConfigs.MaxOopObjects :: number
 
+const ALIVE_MASK = bit32.lshift(1, ALIVE_BIT) :: number
+const SHOULD_RENDER_MASK = bit32.lshift(1, SHOULD_RENDER_BIT) :: number
+const HAS_OOP_MASK = bit32.lshift(1, HAS_OOP_BIT) :: number
+const RENDER_MASK = bit32.bor(ALIVE_MASK, SHOULD_RENDER_MASK) :: number
+
+const FLAGS_MASK = bit32.lshift(1, OOP_ID_BIT_OFFSET) - 1 :: number
+const OOP_LINK_MASK = bit32.bor(bit32.band(bit32.bnot(FLAGS_MASK), 0xFFFFFFFF), HAS_OOP_MASK) :: number
+const DEFAULT_SETTINGS = bit32.bor(
+	RENDER_MASK,
+	bit32.lshift(1, 15),
+	bit32.lshift(1, 18),
+	bit32.lshift(1, 20)
+) :: number
+
+-- Tables --
 local SettingsComponent = {}
 
 SettingsComponent.AliveMask = ALIVE_MASK
 SettingsComponent.ShouldRenderMask = SHOULD_RENDER_MASK
 SettingsComponent.HasOopMask = HAS_OOP_MASK
--- drawn only when both of these are set
-SettingsComponent.RenderMask = bit32.bor(ALIVE_MASK, SHOULD_RENDER_MASK)
+SettingsComponent.RenderMask = RENDER_MASK
 SettingsComponent.ShapeIdBitOffset = SHAPE_ID_BIT_OFFSET
+SettingsComponent.ShapeIdBitCount = SHAPE_ID_BIT_COUNT
 SettingsComponent.MaxShapeId = MAX_SHAPE_ID
+SettingsComponent.TextureIdBitOffset = TEXTURE_ID_BIT_OFFSET
+SettingsComponent.TextureIdBitCount = TEXTURE_ID_BIT_COUNT
+SettingsComponent.MaxTextureId = MAX_TEXTURE_ID
 
-local function ReadRaw(Id: number, BitfieldBuffer: buffer): number
-	return buffer.readu32(BitfieldBuffer, (Id - 1) * SettingsStride)
-end
+-- Functions --
 
-local function WriteRaw(Id: number, BitfieldBuffer: buffer, Value: number)
-	buffer.writeu32(BitfieldBuffer, (Id - 1) * SettingsStride, Value)
-end
+-- ============================================================================
+-- 1. SETTINGS REGISTER BITFIELD ACCESSORS
+-- ============================================================================
 
--- writes bits 0 to 21 only, the oop link already in the slot stays
--- use ClearSettings to actually free a slot
+--[=[
+	Initializes or overwrites non-OOP flag bits on an entity `Settings` word.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param Bitfield number? -- Optional explicit flag word (defaults to Alive + ShouldRender).
+]=]
 function SettingsComponent.WriteSettings(Id: number, BitfieldBuffer: buffer, Bitfield: number?)
-	local Flags = bit32.band(Bitfield or DEFAULT_SETTINGS, FLAGS_MASK)
-	local Kept = bit32.band(ReadRaw(Id, BitfieldBuffer), OOP_LINK_MASK)
-
-	-- only WriteOopId is allowed to touch the has oop bit
+	local Flags = bit32.band(Bitfield or DEFAULT_SETTINGS, FLAGS_MASK) :: number
+	const Kept = bit32.band(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), OOP_LINK_MASK) :: number
 	Flags = bit32.band(Flags, bit32.bnot(HAS_OOP_MASK))
-
-	WriteRaw(Id, BitfieldBuffer, bit32.bor(Flags, Kept))
+	EcsBitfieldHelper.WriteRaw(Id, BitfieldBuffer, bit32.bor(Flags, Kept))
 end
 
+--[=[
+	Reads the full 32-bit `Settings` word for `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return number -- Unsigned 32-bit settings word.
+]=]
 function SettingsComponent.ReadSettings(Id: number, BitfieldBuffer: buffer): number
-	return ReadRaw(Id, BitfieldBuffer)
+	return EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer)
 end
 
--- zeroes everything, alive bit included
+--[=[
+	Zeroes the entire 32-bit `Settings` word for `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+]=]
 function SettingsComponent.ClearSettings(Id: number, BitfieldBuffer: buffer)
-	WriteRaw(Id, BitfieldBuffer, 0)
+	EcsBitfieldHelper.WriteRaw(Id, BitfieldBuffer, 0)
 end
 
+--[=[
+	Returns whether `ALIVE_BIT` is set on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return boolean -- True when entity slot is alive.
+]=]
 function SettingsComponent.IsAlive(Id: number, BitfieldBuffer: buffer): boolean
-	return bit32.band(ReadRaw(Id, BitfieldBuffer), ALIVE_MASK) ~= 0
+	return bit32.band(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), ALIVE_MASK) ~= 0
 end
 
+--[=[
+	Returns whether both `ALIVE_BIT` and `SHOULD_RENDER_BIT` are set on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return boolean -- True when entity is renderable.
+]=]
 function SettingsComponent.ShouldRender(Id: number, BitfieldBuffer: buffer): boolean
-	local Raw = ReadRaw(Id, BitfieldBuffer)
-	return bit32.band(Raw, SettingsComponent.RenderMask) == SettingsComponent.RenderMask
+	const Raw = EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer)
+	return bit32.band(Raw, RENDER_MASK) == RENDER_MASK
 end
 
+--[=[
+	Toggles `SHOULD_RENDER_BIT` on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param Value boolean -- Desired visibility state.
+]=]
 function SettingsComponent.SetShouldRender(Id: number, BitfieldBuffer: buffer, Value: boolean)
-	local Raw = ReadRaw(Id, BitfieldBuffer)
+	local Raw = EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer) :: number
 	if Value then
 		Raw = bit32.bor(Raw, SHOULD_RENDER_MASK)
 	else
 		Raw = bit32.band(Raw, bit32.bnot(SHOULD_RENDER_MASK))
 	end
-	WriteRaw(Id, BitfieldBuffer, Raw)
+	EcsBitfieldHelper.WriteRaw(Id, BitfieldBuffer, Raw)
 end
 
+--[=[
+	Returns whether `HAS_OOP_BIT` is set on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return boolean -- True when linked to an OOP object.
+]=]
 function SettingsComponent.HasOopObject(Id: number, BitfieldBuffer: buffer): boolean
-	return bit32.band(ReadRaw(Id, BitfieldBuffer), HAS_OOP_MASK) ~= 0
+	return bit32.band(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), HAS_OOP_MASK) ~= 0
 end
 
+--[=[
+	Writes `ShapeId` (`0..15`) into bits `3..6`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param ShapeId number -- Mesh shape ID (`0..15`).
+]=]
 function SettingsComponent.WriteShapeId(Id: number, BitfieldBuffer: buffer, ShapeId: number)
-	assert(
-		ShapeId >= 0 and ShapeId <= MAX_SHAPE_ID and ShapeId % 1 == 0,
-		"ShapeId has to be a whole number from 0 to " .. MAX_SHAPE_ID
+	const CleanShapeId = EcsBitfieldHelper.SanitizeUInt(ShapeId, MAX_SHAPE_ID)
+	const Updated = bit32.replace(
+		EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer),
+		CleanShapeId,
+		SHAPE_ID_BIT_OFFSET,
+		SHAPE_ID_BIT_COUNT
 	)
-
-	local Updated = bit32.replace(ReadRaw(Id, BitfieldBuffer), ShapeId, SHAPE_ID_BIT_OFFSET, SHAPE_ID_BIT_COUNT)
-	WriteRaw(Id, BitfieldBuffer, Updated)
+	EcsBitfieldHelper.WriteRaw(Id, BitfieldBuffer, Updated)
 end
 
+--[=[
+	Reads `ShapeId` (`0..15`) from bits `3..6`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return number -- Mesh shape ID.
+]=]
 function SettingsComponent.ReadShapeId(Id: number, BitfieldBuffer: buffer): number
-	return bit32.extract(ReadRaw(Id, BitfieldBuffer), SHAPE_ID_BIT_OFFSET, SHAPE_ID_BIT_COUNT)
+	return bit32.extract(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), SHAPE_ID_BIT_OFFSET, SHAPE_ID_BIT_COUNT)
 end
 
--- oop id 0 means no oop object, so it clears the has oop bit too
-function SettingsComponent.WriteOopId(Id: number, BitfieldBuffer: buffer, OopId: number)
-	assert(OopId >= 0 and OopId <= MaxOopObjects, "OopId doesn't fit in the 10 bits")
+--[=[
+	Writes `TextureId` (`0..255`) into bits `7..14` with `NaN`/bounds clamping.
 
-	local Updated = bit32.replace(ReadRaw(Id, BitfieldBuffer), OopId, OopIdBitOffset, OopIdBitCount)
-	if OopId ~= 0 then
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param TextureId number -- Texture registry ID (`0` = untextured).
+]=]
+function SettingsComponent.WriteTextureId(Id: number, BitfieldBuffer: buffer, TextureId: number)
+	const CleanTextureId = EcsBitfieldHelper.SanitizeUInt(TextureId, MAX_TEXTURE_ID)
+	const Updated = bit32.replace(
+		EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer),
+		CleanTextureId,
+		TEXTURE_ID_BIT_OFFSET,
+		TEXTURE_ID_BIT_COUNT
+	)
+	EcsBitfieldHelper.WriteRaw(Id, BitfieldBuffer, Updated)
+end
+
+--[=[
+	Reads `TextureId` (`0..255`) from bits `7..14` for `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return number -- Texture registry ID (`0` = untextured).
+]=]
+function SettingsComponent.ReadTextureId(Id: number, BitfieldBuffer: buffer): number
+	return bit32.extract(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), TEXTURE_ID_BIT_OFFSET, TEXTURE_ID_BIT_COUNT)
+end
+
+--[=[
+	Extracts `TextureId` (`0..255`) directly from an already-loaded `Settings` word.
+
+	@param RawSettings number -- Unsigned 32-bit settings register.
+	@return number -- Texture registry ID (`0` = untextured).
+]=]
+function SettingsComponent.ExtractTextureId(RawSettings: number): number
+	return bit32.extract(RawSettings, TEXTURE_ID_BIT_OFFSET, TEXTURE_ID_BIT_COUNT)
+end
+
+--[=[
+	Writes `OopId` (`0..1023`) into bits `22..31` and updates `HAS_OOP_BIT`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param OopId number -- Linked OOP slot ID (`0` clears link).
+]=]
+function SettingsComponent.WriteOopId(Id: number, BitfieldBuffer: buffer, OopId: number)
+	const CleanOopId = EcsBitfieldHelper.SanitizeUInt(OopId, MAX_OOP_OBJECTS)
+	local Updated = bit32.replace(
+		EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer),
+		CleanOopId,
+		OOP_ID_BIT_OFFSET,
+		OOP_ID_BIT_COUNT
+	) :: number
+	if CleanOopId ~= 0 then
 		Updated = bit32.bor(Updated, HAS_OOP_MASK)
 	else
 		Updated = bit32.band(Updated, bit32.bnot(HAS_OOP_MASK))
 	end
-
-	WriteRaw(Id, BitfieldBuffer, Updated)
+	EcsBitfieldHelper.WriteRaw(Id, BitfieldBuffer, Updated)
 end
 
--- gives 0 if the has oop bit isn't set
+--[=[
+	Reads `OopId` (`0..1023`) from bits `22..31` when `HAS_OOP_BIT` is active.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return number -- Linked OOP slot ID (`0` when unlinked).
+]=]
 function SettingsComponent.ReadOopId(Id: number, BitfieldBuffer: buffer): number
-	local Raw = ReadRaw(Id, BitfieldBuffer)
+	const Raw = EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer)
 	if bit32.band(Raw, HAS_OOP_MASK) == 0 then
 		return 0
 	end
-
-	return bit32.extract(Raw, OopIdBitOffset, OopIdBitCount)
+	return bit32.extract(Raw, OOP_ID_BIT_OFFSET, OOP_ID_BIT_COUNT)
 end
+
+-- ============================================================================
+-- 2. FLAT-BUFFER STORAGE FACTORY & STABLE-SLOT LIFECYCLE
+-- ============================================================================
+
+--[=[
+	Creates an isolated flat-buffer `EcsStorageTable` with `O(1)` free-slot and dirty/version metadata.
+
+	@param MaxEntitiesOverride number? -- Optional capacity override (defaults to `EcsConfigs.MaxEntities`).
+	@return EcsTypes.EcsStorageTable -- Fresh contiguous ECS storage table.
+]=]
+function SettingsComponent.CreateStorage(MaxEntitiesOverride: number?): EcsTypes.EcsStorageTable
+	const Capacity = math.max(1, math.floor(MaxEntitiesOverride or DEFAULT_MAX_ENTITIES)) :: number
+	const DirectionBuf = buffer.create(Capacity * DIRECTION_STRIDE)
+	for Slot = 0, Capacity - 1 do
+		const DirOff = Slot * DIRECTION_STRIDE
+		buffer.writef32(DirectionBuf, DirOff, 1)
+		buffer.writef32(DirectionBuf, DirOff + 16, 1)
+		buffer.writef32(DirectionBuf, DirOff + 32, 1)
+	end
+
+	return {
+		Settings = buffer.create(Capacity * SETTINGS_STRIDE),
+		Position = buffer.create(Capacity * POSITION_STRIDE),
+		Orientation = buffer.create(Capacity * ORIENTATION_STRIDE),
+		Direction = DirectionBuf,
+		Size = buffer.create(Capacity * SIZE_STRIDE),
+		Visual = buffer.create(Capacity * VISUAL_STRIDE),
+		ActiveFlags = buffer.create(Capacity),
+		DirtyFlags = buffer.create(Capacity),
+		VersionBuffer = buffer.create(Capacity * 4),
+		FreeSlots = buffer.create(Capacity * 4),
+		FreeCount = 0,
+		EntityCount = 0,
+		ActiveEntityCount = 0,
+		OopLinker = nil,
+	}
+end
+
+--[=[
+	Marks an entity dirty and increments its monotonic `u32` version counter.
+
+	@param Id number -- 1-based entity ID.
+	@param Storage EcsTypes.EcsStorageTable -- Target ECS storage.
+]=]
+function SettingsComponent.MarkDirty(Id: number, Storage: EcsTypes.EcsStorageTable)
+	const ZeroIdx = Id - 1
+	const DirtyFlags = Storage.DirtyFlags
+	if DirtyFlags and ZeroIdx >= 0 and ZeroIdx < buffer.len(DirtyFlags) then
+		buffer.writeu8(DirtyFlags, ZeroIdx, 1)
+	end
+	const VersionBuf = Storage.VersionBuffer
+	if VersionBuf and ZeroIdx >= 0 and (ZeroIdx + 1) * 4 <= buffer.len(VersionBuf) then
+		const VOff = ZeroIdx * 4
+		buffer.writeu32(VersionBuf, VOff, buffer.readu32(VersionBuf, VOff) + 1)
+	end
+end
+
+--[=[
+	Allocates a stable 1-based `EntityId` in `O(1)` time from `FreeSlots` or high-water `EntityCount`.
+
+	@param Storage EcsTypes.EcsStorageTable -- Target ECS storage.
+	@return number -- Allocated `EntityId`, or `0` if full.
+]=]
+function SettingsComponent.AllocateEntity(Storage: EcsTypes.EcsStorageTable): number
+	const Capacity = buffer.len(Storage.Settings) // SETTINGS_STRIDE
+	const FreeSlots = Storage.FreeSlots
+	const FreeCount = (Storage.FreeCount or 0) :: number
+	local Id = 0 :: number
+
+	if FreeSlots and FreeCount > 0 then
+		const NewFreeCount = FreeCount - 1
+		Id = buffer.readu32(FreeSlots, NewFreeCount * 4)
+		Storage.FreeCount = NewFreeCount
+	else
+		const NextCount = (Storage.EntityCount or 0) + 1
+		if NextCount > Capacity then
+			return 0
+		end
+		Id = NextCount
+		Storage.EntityCount = NextCount
+	end
+
+	const ZeroIdx = Id - 1
+	EcsBitfieldHelper.WriteRaw(Id, Storage.Settings, DEFAULT_SETTINGS)
+	const ActiveFlags = Storage.ActiveFlags
+	if ActiveFlags then
+		buffer.writeu8(ActiveFlags, ZeroIdx, 1)
+	end
+	Storage.ActiveEntityCount = (Storage.ActiveEntityCount or 0) + 1
+	SettingsComponent.MarkDirty(Id, Storage)
+	return Id
+end
+
+--[=[
+	Despawns a 1-based `EntityId` in `O(1)` time without moving other entity slots.
+
+	@param Id number -- 1-based entity ID.
+	@param Storage EcsTypes.EcsStorageTable -- Target ECS storage.
+	@return boolean -- True when an active entity was removed.
+]=]
+function SettingsComponent.DespawnEntity(Id: number, Storage: EcsTypes.EcsStorageTable): boolean
+	const Capacity = buffer.len(Storage.Settings) // SETTINGS_STRIDE
+	if Id < 1 or Id > Capacity then
+		return false
+	end
+	if not SettingsComponent.IsAlive(Id, Storage.Settings) then
+		return false
+	end
+
+	const AttachedLinker = Storage.OopLinker :: any
+	if AttachedLinker and type(AttachedLinker.RemoveOopObjectFromEcs) == "function" then
+		AttachedLinker:RemoveOopObjectFromEcs(Id, Storage)
+	end
+
+	EcsBitfieldHelper.WriteRaw(Id, Storage.Settings, 0)
+	const SizeOff = (Id - 1) * SIZE_STRIDE
+	buffer.writef32(Storage.Size, SizeOff, 0)
+	buffer.writef32(Storage.Size, SizeOff + 4, 0)
+	buffer.writef32(Storage.Size, SizeOff + 8, 0)
+
+	const ActiveFlags = Storage.ActiveFlags
+	if ActiveFlags then
+		buffer.writeu8(ActiveFlags, Id - 1, 0)
+	end
+	Storage.ActiveEntityCount = math.max(0, (Storage.ActiveEntityCount or 1) - 1)
+	SettingsComponent.MarkDirty(Id, Storage)
+
+	const HighWater = (Storage.EntityCount or 0) :: number
+	const FreeSlots = Storage.FreeSlots
+	if FreeSlots then
+		const FreeCount = (Storage.FreeCount or 0) :: number
+		buffer.writeu32(FreeSlots, FreeCount * 4, Id)
+		Storage.FreeCount = FreeCount + 1
+	elseif Id == HighWater then
+		Storage.EntityCount = HighWater - 1
+	end
+
+	return true
+end
+
+SettingsComponent.FreeEntity = SettingsComponent.DespawnEntity
 
 return SettingsComponent

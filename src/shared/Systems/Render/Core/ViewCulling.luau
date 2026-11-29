@@ -13,26 +13,25 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStor
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const CameraConfig = require(ConfigsFolder:WaitForChild("CameraConfig"))
+const CameraConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
 const EntityBvh = require(script.Parent:WaitForChild("EntityBvh"))
 const ViewCullingHelper = require(script.Parent:WaitForChild("ViewCullingHelper"))
 
-const PADDING_AMOUNT = RenderConfig.CullingPaddingAmount :: number
+local PADDING_AMOUNT = RenderConfig.CullingPaddingAmount :: number
 const ASPECT_RATIO = (RenderConfig.RenderWidth / RenderConfig.RenderHeight) :: number
-const BASE_TAN_Y = RenderConfig.CullingBaseTanY * PADDING_AMOUNT :: number
-const BASE_TAN_X = BASE_TAN_Y * ASPECT_RATIO :: number
-const BASE_BACK_PADDING = RenderConfig.CullingBaseBackPadding * PADDING_AMOUNT :: number
-const RADIUS_PADDING_FACTOR = RenderConfig.CullingRadiusPaddingFactor * PADDING_AMOUNT :: number
-const NEAR_CLIP = RenderConfig.CullingNearClip :: number
-const FAR_CLIP = RenderConfig.CullingFarClip :: number
-const OCCLUDER_INSCRIBED_FACTOR = RenderConfig.OccluderInscribedRadiusFactor :: number
-const OCCLUDER_MIN_PROJ_RADIUS = RenderConfig.OccluderMinProjectedRadius :: number
-const DEFAULT_CAMERA_FOV = CameraConfig.DefaultCameraFOV :: number
-const CULLING_REFERENCE_FOV = RenderConfig.CullingReferenceFOV :: number
-const SORT_STACK_BYTES = RenderConfig.CleanerSortStackDepth * 8 :: number
+local BASE_TAN_Y = math.tan(math.rad(RenderConfig.CullingReferenceFOV :: number) * 0.5) * PADDING_AMOUNT :: number
+local BASE_TAN_X = BASE_TAN_Y * ASPECT_RATIO :: number
+local BASE_BACK_PADDING = RenderConfig.CullingBaseBackPadding * PADDING_AMOUNT :: number
+local RADIUS_PADDING_FACTOR = RenderConfig.CullingRadiusPaddingFactor * PADDING_AMOUNT :: number
+local NEAR_CLIP = RenderConfig.CullingNearClip :: number
+local FAR_CLIP = RenderConfig.CullingFarClip :: number
+local OCCLUDER_INSCRIBED_FACTOR = RenderConfig.OccluderInscribedRadiusFactor :: number
+local OCCLUDER_MIN_PROJ_RADIUS = RenderConfig.OccluderMinProjectedRadius :: number
+local CULLING_REFERENCE_FOV = RenderConfig.CullingReferenceFOV :: number
+local SORT_STACK_BYTES = RenderConfig.CleanerSortStackDepth * 8 :: number
 
 const COMPONENT_STRIDE = EcsConfigs.PositionStride :: number
 const DIRECTION_STRIDE = EcsConfigs.DirectionStride :: number
@@ -53,7 +52,7 @@ local OccFarZ, OccMinX, OccMaxX, OccMinY, OccMaxY = 0, 0, 0, 0, 0
 local ScratchCap = 0 :: number
 local SortedIds = buffer.create(0) :: buffer
 local SortedDepths = buffer.create(0) :: buffer
-const SortStack = buffer.create(SORT_STACK_BYTES) :: buffer
+local SortStack = buffer.create(SORT_STACK_BYTES) :: buffer
 local SubScratch: ViewCullingHelper.SubScratch = {
 	Capacity = 0,
 	SubPositions = buffer.create(0),
@@ -90,7 +89,7 @@ function ViewCulling.UpdateObserverFromVectors(
 	RightX: number, RightY: number, RightZ: number,
 	ExtraBackPadding: number, FovDegrees: number
 )
-	const FovScale = (if FovDegrees > 0 then FovDegrees else DEFAULT_CAMERA_FOV) / CULLING_REFERENCE_FOV :: number
+	const FovScale = (if FovDegrees > 0 then FovDegrees else CameraConfig.DefaultCameraFOV :: number) / CULLING_REFERENCE_FOV :: number
 	ViewTanY = BASE_TAN_Y * FovScale
 	ViewTanX = ViewTanY * ASPECT_RATIO
 
@@ -285,6 +284,31 @@ function ViewCulling.PackFrontToBack(
 	end
 
 	return Out, FilteredCount
+end
+
+--[=[
+	Re-reads the culling, occluder and sort tunables from `RenderConfig` (and its sub-helper) so
+	changes made through the `Render` facade take effect on the next frame.
+]=]
+function ViewCulling.Reconfigure()
+	PADDING_AMOUNT = RenderConfig.CullingPaddingAmount :: number
+	BASE_TAN_Y = math.tan(math.rad(RenderConfig.CullingReferenceFOV :: number) * 0.5) * PADDING_AMOUNT
+	BASE_TAN_X = BASE_TAN_Y * ASPECT_RATIO
+	BASE_BACK_PADDING = RenderConfig.CullingBaseBackPadding * PADDING_AMOUNT
+	RADIUS_PADDING_FACTOR = RenderConfig.CullingRadiusPaddingFactor * PADDING_AMOUNT
+	NEAR_CLIP = RenderConfig.CullingNearClip :: number
+	FAR_CLIP = RenderConfig.CullingFarClip :: number
+	OCCLUDER_INSCRIBED_FACTOR = RenderConfig.OccluderInscribedRadiusFactor :: number
+	OCCLUDER_MIN_PROJ_RADIUS = RenderConfig.OccluderMinProjectedRadius :: number
+	CULLING_REFERENCE_FOV = RenderConfig.CullingReferenceFOV :: number
+	ViewTanX, ViewTanY = BASE_TAN_X, BASE_TAN_Y
+
+	const SortStackBytes = RenderConfig.CleanerSortStackDepth * 8 :: number
+	if SortStackBytes ~= SORT_STACK_BYTES then
+		SORT_STACK_BYTES = SortStackBytes
+		SortStack = buffer.create(SortStackBytes)
+	end
+	ViewCullingHelper.Reconfigure()
 end
 
 return ViewCulling

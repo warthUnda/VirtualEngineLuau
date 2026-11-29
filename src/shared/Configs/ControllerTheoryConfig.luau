@@ -10,10 +10,10 @@
 
 local ControllerTheoryConfig = {}
 
-ControllerTheoryConfig.ControllerEnabled = true :: boolean
+ControllerTheoryConfig.ControllerEnabled = false :: boolean
 ControllerTheoryConfig.ControllerTargetFPS = 60 :: number
-ControllerTheoryConfig.ControllerTargetFrameTime = (1 / ControllerTheoryConfig.ControllerTargetFPS) :: number
-ControllerTheoryConfig.ControllerFreeTimeReserve = 0.005 :: number
+-- Frame time (in milliseconds) kept free for non-managed work, e.g. 4 = 4 ms.
+ControllerTheoryConfig.ControllerFreeTimeReserve = 5 :: number
 
 ControllerTheoryConfig.ControllerRendererWeight = 0.85 :: number
 ControllerTheoryConfig.ControllerAtmosphereWeight = 0.15 :: number

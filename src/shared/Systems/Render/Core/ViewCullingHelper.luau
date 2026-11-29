@@ -20,15 +20,15 @@ const DIRECTION_STRIDE = EcsConfigs.DirectionStride :: number
 const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
 const SHAPE_ID_SHIFT = SettingsComponent.ShapeIdBitOffset :: number
 const MAX_SHAPE_ID = SettingsComponent.MaxShapeId :: number
-const INSERTION_SORT_THRESHOLD = RenderConfig.CleanerInsertionSortThreshold :: number
-const RADIUS_PADDING_FACTOR = RenderConfig.CullingRadiusPaddingFactor * RenderConfig.CullingPaddingAmount :: number
+local INSERTION_SORT_THRESHOLD = RenderConfig.CleanerInsertionSortThreshold :: number
+local RADIUS_PADDING_FACTOR = RenderConfig.CullingRadiusPaddingFactor * RenderConfig.CullingPaddingAmount :: number
 const NEAR_CLIP, FAR_CLIP = RenderConfig.RenderNearClip :: number, RenderConfig.RenderFarClip :: number
 const VIRTUAL_SUB_BIT, SUB_INDEX_MASK = 0x80000000 :: number, 0x7FFFFFFF :: number
-const PLANE_MAX_AXIS_SPLITS = RenderConfig.SubdividePlaneMaxAxisSplits :: number
-const PLANE_TRIGGER_MULT = RenderConfig.SubdividePlaneTriggerMultiplier :: number
-const CUBE_MAX_AXIS_SPLITS = RenderConfig.SubdivideCubeMaxAxisSplits :: number
-const CUBE_TRIGGER_MULT = RenderConfig.SubdivideCubeTriggerMultiplier :: number
-const AXIS_SPLIT_MULT = RenderConfig.SubdivideAxisMinMultiplier :: number
+local PLANE_MAX_AXIS_SPLITS = RenderConfig.SubdividePlaneMaxAxisSplits :: number
+local PLANE_TRIGGER_MULT = RenderConfig.SubdividePlaneTriggerMultiplier :: number
+local CUBE_MAX_AXIS_SPLITS = RenderConfig.SubdivideCubeMaxAxisSplits :: number
+local CUBE_TRIGGER_MULT = RenderConfig.SubdivideCubeTriggerMultiplier :: number
+local AXIS_SPLIT_MULT = RenderConfig.SubdivideAxisMinMultiplier :: number
 const SHAPE_CUBE, SHAPE_PLANE = 0 :: number, 4 :: number
 
 export type SubScratch = {
@@ -242,6 +242,19 @@ function ViewCullingHelper.ExpandMassiveCandidates(
 		end
 	end
 	return OutCount, true
+end
+
+--[=[
+	Re-reads the subdivision and sort tunables from `RenderConfig`. Called by `ViewCulling.Reconfigure`.
+]=]
+function ViewCullingHelper.Reconfigure()
+	INSERTION_SORT_THRESHOLD = RenderConfig.CleanerInsertionSortThreshold :: number
+	RADIUS_PADDING_FACTOR = RenderConfig.CullingRadiusPaddingFactor * RenderConfig.CullingPaddingAmount :: number
+	PLANE_MAX_AXIS_SPLITS = RenderConfig.SubdividePlaneMaxAxisSplits :: number
+	PLANE_TRIGGER_MULT = RenderConfig.SubdividePlaneTriggerMultiplier :: number
+	CUBE_MAX_AXIS_SPLITS = RenderConfig.SubdivideCubeMaxAxisSplits :: number
+	CUBE_TRIGGER_MULT = RenderConfig.SubdivideCubeTriggerMultiplier :: number
+	AXIS_SPLIT_MULT = RenderConfig.SubdivideAxisMinMultiplier :: number
 end
 
 return ViewCullingHelper

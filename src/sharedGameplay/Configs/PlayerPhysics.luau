@@ -1,12 +1,13 @@
 --!strict
 
-local PlayerPhysicsConfigs = {}
+-- shares the PlayerConfig singleton so the Player gateway exposes every player variable on one table
+local PlayerPhysicsConfigs = require(script.Parent:WaitForChild("PlayerConfig"))
 
 -- Horizontal movement speed in studs per second.
 PlayerPhysicsConfigs.MoveSpeed = 16
 
 -- Horizontal collision radius (length of each horizontal raycast).
-PlayerPhysicsConfigs.PlayerRadius = 1.5
+PlayerPhysicsConfigs.PlayerCollisionRadius = 1.5
 
 -- Number of horizontal rays fired evenly in all directions (360 degrees) around the player.
 PlayerPhysicsConfigs.HorizontalRayCount = 20

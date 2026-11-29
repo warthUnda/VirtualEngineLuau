@@ -24,15 +24,15 @@ local HashGridModule = require(HashGridFolder)
 local HashGridVoxelizer = require(HashGridFolder:WaitForChild("HashGridVoxelizer"))
 
 -- Configs --
-local BOX_SIZE = HashGridConfigs.BoxSize
+local BOX_SIZE = HashGridConfigs.VoxelSize * HashGridConfigs.VoxelsPerAxis
 local INV_BOX_SIZE = 1 / BOX_SIZE
 local VOXEL_SIZE = HashGridConfigs.VoxelSize
 local INV_VOXEL_SIZE = 1 / VOXEL_SIZE
 local HALF_VOXEL_SIZE = VOXEL_SIZE * 0.5
 local VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
-local VOXELS_PER_SLICE = HashGridConfigs.VoxelsPerSlice
+local VOXELS_PER_SLICE = VOXELS_PER_AXIS * VOXELS_PER_AXIS
 local VOXEL_STRIDE = HashGridConfigs.VoxelStride
-local BOX_BUFFER_BYTE_SIZE = HashGridConfigs.BoxBufferByteSize
+local BOX_BUFFER_BYTE_SIZE = VOXELS_PER_SLICE * VOXELS_PER_AXIS * VOXEL_STRIDE
 local EPSILON = HashGridConfigs.Epsilon
 local MAX_ENTITIES = EcsConfigs.MaxEntities
 
@@ -509,6 +509,21 @@ function Box.GetPartsInBounds(
 	end
 
 	return ReadOnlyBoundsResults
+end
+
+--[=[
+	Re-reads `VoxelSize` / `VoxelsPerAxis` from `HashGridConfigs` and recomputes every derived
+	layout value. Call after `HashGrid.Reconfigure`.
+]=]
+function Box.Reconfigure()
+	VOXEL_SIZE = HashGridConfigs.VoxelSize
+	INV_VOXEL_SIZE = 1 / VOXEL_SIZE
+	HALF_VOXEL_SIZE = VOXEL_SIZE * 0.5
+	VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
+	VOXELS_PER_SLICE = VOXELS_PER_AXIS * VOXELS_PER_AXIS
+	BOX_SIZE = VOXEL_SIZE * VOXELS_PER_AXIS
+	INV_BOX_SIZE = 1 / BOX_SIZE
+	BOX_BUFFER_BYTE_SIZE = VOXELS_PER_SLICE * VOXELS_PER_AXIS * VOXEL_STRIDE
 end
 
 return Box

@@ -21,9 +21,9 @@ local VOXEL_SIZE = HashGridConfigs.VoxelSize
 local INV_VOXEL_SIZE = 1 / VOXEL_SIZE
 local HALF_VOXEL_SIZE = VOXEL_SIZE * 0.5
 local VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
-local VOXELS_PER_SLICE = HashGridConfigs.VoxelsPerSlice
+local VOXELS_PER_SLICE = VOXELS_PER_AXIS * VOXELS_PER_AXIS
 local VOXEL_STRIDE = HashGridConfigs.VoxelStride
-local BOX_BUFFER_BYTE_SIZE = HashGridConfigs.BoxBufferByteSize
+local BOX_BUFFER_BYTE_SIZE = VOXELS_PER_SLICE * VOXELS_PER_AXIS * VOXEL_STRIDE
 local MAX_BOXES = HashGridConfigs.MaxBoxes
 local HASH_CAPACITY = HashGridConfigs.HashCapacity
 local HASH_MASK = HASH_CAPACITY - 1
@@ -546,6 +546,19 @@ function HashGridVoxelizer.VoxelizeEntity(
 	end
 
 	return CurrentBoxCount
+end
+
+--[=[
+	Re-reads `VoxelSize` / `VoxelsPerAxis` from `HashGridConfigs` and recomputes every derived
+	layout value. Called by `HashGrid.Reconfigure`.
+]=]
+function HashGridVoxelizer.Reconfigure()
+	VOXEL_SIZE = HashGridConfigs.VoxelSize
+	INV_VOXEL_SIZE = 1 / VOXEL_SIZE
+	HALF_VOXEL_SIZE = VOXEL_SIZE * 0.5
+	VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
+	VOXELS_PER_SLICE = VOXELS_PER_AXIS * VOXELS_PER_AXIS
+	BOX_BUFFER_BYTE_SIZE = VOXELS_PER_SLICE * VOXELS_PER_AXIS * VOXEL_STRIDE
 end
 
 return HashGridVoxelizer

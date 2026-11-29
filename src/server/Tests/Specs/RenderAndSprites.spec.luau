@@ -52,9 +52,9 @@ local function createStageBuffers(Height: number, MaxTris: number)
 	const Scratch: RenderEntityStageHelper.StageScratch = {
 		ScreenVertices = buffer.create(VerticeFile.MaxShapeVertices * 12),
 		ProjectedShapeVerts = buffer.create(VerticeFile.MaxShapeVertices * 12),
-		ProjectedVertices = buffer.create(RenderConfig.ClipScratchBufferBytes),
-		ClipBufferA = buffer.create(RenderConfig.ClipScratchBufferBytes),
-		ClipBufferB = buffer.create(RenderConfig.ClipScratchBufferBytes),
+		ProjectedVertices = buffer.create((RenderConfig.MaxClipPolygonVertices * 24)),
+		ClipBufferA = buffer.create((RenderConfig.MaxClipPolygonVertices * 24)),
+		ClipBufferB = buffer.create((RenderConfig.MaxClipPolygonVertices * 24)),
 	}
 	const Out: RenderEntityStageHelper.StageOutput = {
 		UntexTris = buffer.create(MaxTris * 32), UntexBounds = buffer.create(MaxTris * 4), UntexCount = 0, MaxUntex = MaxTris,

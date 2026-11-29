@@ -27,7 +27,7 @@ local HashGridVoxelizer = require(script.HashGridVoxelizer)
 -- Configs --
 local VOXEL_SIZE = HashGridConfigs.VoxelSize
 local VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
-local BOX_BUFFER_BYTE_SIZE = HashGridConfigs.BoxBufferByteSize
+local BOX_BUFFER_BYTE_SIZE = VOXELS_PER_AXIS * VOXELS_PER_AXIS * VOXELS_PER_AXIS * HashGridConfigs.VoxelStride
 local MAX_BOXES = HashGridConfigs.MaxBoxes
 local HASH_CAPACITY = HashGridConfigs.HashCapacity
 local MAX_ENTITIES = EcsConfigs.MaxEntities
@@ -47,6 +47,10 @@ export type HashGrid = typeof(setmetatable(
 	},
 	HashGrid
 ))
+
+-- Variables --
+-- weak registry so `HashGrid.Reconfigure` can re-lay out every live grid
+local LiveGrids = setmetatable({}, { __mode = "k" }) :: { [any]: boolean }
 
 -- Functions --
 
@@ -69,6 +73,7 @@ function HashGrid.new(EcsStorage: EcsTypes.EcsStorageTable?): HashGrid
 		VoxelBuffer = buffer.create(MAX_BOXES * BOX_BUFFER_BYTE_SIZE),
 	}, HashGrid)
 
+	LiveGrids[self] = true
 	return self
 end
 
@@ -109,6 +114,12 @@ end
 	@return number -- Active chunk count after rebuild
 ]=]
 function HashGrid:Rebuild(EcsStorage: EcsTypes.EcsStorageTable?, EntityLimit: number?): number
+	if buffer.len(self.VoxelBuffer) ~= MAX_BOXES * BOX_BUFFER_BYTE_SIZE then
+		-- layout changed (VoxelsPerAxis), old chunks are meaningless
+		self.VoxelBuffer = buffer.create(MAX_BOXES * BOX_BUFFER_BYTE_SIZE)
+		buffer.fill(self.HashSlots, 0, 0, HASH_CAPACITY * 4)
+		self.BoxCount = 0
+	end
 	self:Clear()
 
 	local Storage = EcsStorage or self.EcsStorage
@@ -185,6 +196,27 @@ function HashGrid:ReadVoxelAtWorldPosition(WorldPosition: Vector3): number
 	local ByteOffset = BoxByteBase + HashGridVoxelizer.GetVoxelByteOffset(LocalX, LocalY, LocalZ)
 
 	return buffer.readu32(self.VoxelBuffer, ByteOffset)
+end
+
+--[=[
+	Re-reads `VoxelSize` / `VoxelsPerAxis` from `HashGridConfigs`, recomputes the derived layout
+	values and rebuilds every live grid that has ECS storage bound. Grids without storage are
+	cleared and need a `Rebuild(Storage)`.
+]=]
+function HashGrid.Reconfigure()
+	VOXEL_SIZE = HashGridConfigs.VoxelSize
+	VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
+	BOX_BUFFER_BYTE_SIZE = VOXELS_PER_AXIS * VOXELS_PER_AXIS * VOXELS_PER_AXIS * HashGridConfigs.VoxelStride
+	HashGridVoxelizer.Reconfigure()
+
+	for Grid: any in pairs(LiveGrids) do
+		Grid.VoxelBuffer = buffer.create(MAX_BOXES * BOX_BUFFER_BYTE_SIZE)
+		buffer.fill(Grid.HashSlots, 0, 0, HASH_CAPACITY * 4)
+		Grid.BoxCount = 0
+		if Grid.EcsStorage ~= nil then
+			Grid:Rebuild(nil, Grid.EcsStorage.EntityCount)
+		end
+	end
 end
 
 return HashGrid

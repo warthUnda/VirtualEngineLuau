@@ -30,11 +30,11 @@ const MAX_SHAPE_ID = bit32.lshift(1, SHAPE_ID_BIT_COUNT) - 1 :: number
 
 const TEXTURE_ID_BIT_OFFSET = EcsConfigs.TextureIdBitOffset :: number
 const TEXTURE_ID_BIT_COUNT = EcsConfigs.TextureIdBitCount :: number
-const MAX_TEXTURE_ID = EcsConfigs.MaxTextureId :: number
+const MAX_TEXTURE_ID = (bit32.lshift(1, TEXTURE_ID_BIT_COUNT) - 1) :: number
 
 const OOP_ID_BIT_OFFSET = EcsConfigs.OopIdBitOffset :: number
 const OOP_ID_BIT_COUNT = EcsConfigs.OopIdBitCount :: number
-const MAX_OOP_OBJECTS = EcsConfigs.MaxOopObjects :: number
+const MAX_OOP_OBJECTS = (bit32.lshift(1, OOP_ID_BIT_COUNT) - 1) :: number
 
 const ALIVE_MASK = bit32.lshift(1, ALIVE_BIT) :: number
 const SHOULD_RENDER_MASK = bit32.lshift(1, SHOULD_RENDER_BIT) :: number

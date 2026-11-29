@@ -14,8 +14,8 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStor
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
-const CameraConfig = require(ConfigsFolder:WaitForChild("CameraConfig"))
-const PlayerConfig = require(ConfigsFolder:WaitForChild("PlayerConfig"))
+const CameraConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
+const PlayerConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
 const ViewCulling = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("ViewCulling"))
 const ViewObserverCodec = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("ViewObserverCodec"))
 const ReplicationCodec = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Replication"):WaitForChild("ReplicationCodec"))
@@ -27,8 +27,6 @@ const COMPONENT_STRIDE = EcsConfigs.PositionStride :: number
 const DEFAULT_SPAWN = PlayerConfig.PlayerDefaultSpawnPosition :: Vector3
 const PLAYER_EYE_OFFSET = PlayerConfig.PlayerEyeOffset :: number
 const DEFAULT_CAMERA_FOV = CameraConfig.DefaultCameraFOV :: number
-const MAX_ENTITIES_PER_PACKET = PlayerConfig.MaxEntitiesPerReplicationPacket :: number
-const STATIC_STREAM_RADIUS_SQ = (PlayerConfig.StaticStreamRadius :: number) * (PlayerConfig.StaticStreamRadius :: number) :: number
 
 export type PlayerDeltaState = {
 	ClientReady: boolean,
@@ -50,8 +48,8 @@ const ActiveFlags = Storage.ActiveFlags :: buffer
 const StaticFlags = ServerEcsStorage.StaticFlags
 
 const PlayerStates = {} :: { [Player]: PlayerDeltaState }
-const ScratchPayload = buffer.create(
-	ReplicationCodec.HeaderBytes + MAX_ENTITIES_PER_PACKET * ReplicationCodec.MaxRecordBytes
+local ScratchPayload = buffer.create(
+	ReplicationCodec.HeaderBytes + (PlayerConfig.MaxEntitiesPerReplicationPacket :: number) * ReplicationCodec.MaxRecordBytes
 )
 local ReplicationTick = 0 :: number
 
@@ -113,6 +111,14 @@ function PlayerCuller.UpdateObserver(PlayerObject: Player, PayloadBuffer: buffer
 end
 
 function PlayerCuller.CullObjects(PlayerObject: Player, SkipVersionSync: boolean?): buffer?
+	-- read live so changes made through the Player facade apply on the next packet
+	const MaxEntitiesPerPacket = PlayerConfig.MaxEntitiesPerReplicationPacket :: number
+	const StreamRadius = PlayerConfig.StaticStreamRadius :: number
+	const StreamRadiusSq = StreamRadius * StreamRadius :: number
+	const PacketBytes = ReplicationCodec.HeaderBytes + MaxEntitiesPerPacket * ReplicationCodec.MaxRecordBytes :: number
+	if buffer.len(ScratchPayload) ~= PacketBytes then
+		ScratchPayload = buffer.create(PacketBytes)
+	end
 	const EntityCount = math.min(ServerEcsStorage.GetEntityCount(), MAX_ENTITIES) :: number
 	const State = PlayerCuller.GetOrCreateState(PlayerObject, EntityCount)
 	const ScanUpper = math.min(math.max(EntityCount, State.LastEntityCount), MAX_ENTITIES) :: number
@@ -148,7 +154,7 @@ function PlayerCuller.CullObjects(PlayerObject: Player, SkipVersionSync: boolean
 
 		if i > EntityCount or buffer.readu8(ActiveFlags, FlagOffset) == 0 then
 			if SentVer > 0 then
-				if PackedCount >= MAX_ENTITIES_PER_PACKET then
+				if PackedCount >= MaxEntitiesPerPacket then
 					Overflowed = true
 					break
 				end
@@ -171,7 +177,7 @@ function PlayerCuller.CullObjects(PlayerObject: Player, SkipVersionSync: boolean
 				const Dx = buffer.readf32(PositionBuffer, PosOff) - OriginX :: number
 				const Dy = buffer.readf32(PositionBuffer, PosOff + 4) - OriginY :: number
 				const Dz = buffer.readf32(PositionBuffer, PosOff + 8) - OriginZ :: number
-				if Dx * Dx + Dy * Dy + Dz * Dz > STATIC_STREAM_RADIUS_SQ then
+				if Dx * Dx + Dy * Dy + Dz * Dz > StreamRadiusSq then
 					continue
 				end
 			end
@@ -183,7 +189,7 @@ function PlayerCuller.CullObjects(PlayerObject: Player, SkipVersionSync: boolean
 		if Mask == 0 then
 			continue
 		end
-		if PackedCount >= MAX_ENTITIES_PER_PACKET then
+		if PackedCount >= MaxEntitiesPerPacket then
 			Overflowed = true
 			break
 		end

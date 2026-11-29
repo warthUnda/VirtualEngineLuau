@@ -14,7 +14,7 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStor
 const RunService = game:GetService("RunService") :: RunService
 
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-const PlayerConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("PlayerConfig"))
+const PlayerConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
 const TextureTable = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Texture"):WaitForChild("TextureTable"))
 const ViewObserverCodec = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("ViewObserverCodec"))
 const PlayerService = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Player"):WaitForChild("PlayerService"))

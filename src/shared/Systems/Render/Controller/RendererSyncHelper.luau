@@ -16,7 +16,7 @@ const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const CoreFolder = RenderRoot:WaitForChild("Core")
 
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const Night = require(ConfigsFolder:WaitForChild("Night"))
+const Night = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("SubSystems"):WaitForChild("Night"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const BufferHelper = require(CoreFolder:WaitForChild("BufferHelper"))
 const RenderMath = require(CoreFolder:WaitForChild("RenderMath"))

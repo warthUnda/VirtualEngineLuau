@@ -26,11 +26,13 @@ local Bvh = require(SystemsFolder:WaitForChild("Bvh"))
 local HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
 local HashGridConfigs = require(ConfigsFolder:WaitForChild("HashGridConfigs"))
 local Box = require(SubSystemsFolder:WaitForChild("Box"))
+local PlayerPhysicsConfig = require(ReplicatedStorage:WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
 
 -- player shape
 local FEET_OFFSET = 3 -- center to feet
 local HEAD_OFFSET = 2 -- center to top of head
-local RADIUS = 1.5
+local RADIUS = PlayerPhysicsConfig.PlayerCollisionRadius :: number
+local SKIN_WIDTH = PlayerPhysicsConfig.SlideSkinWidth :: number -- kept between the player radius and walls when pushing out
 
 -- ground
 local STEP_HEIGHT = 1.5 -- tallest ledge we just walk up
@@ -60,7 +62,7 @@ local DOWN = Vector3.new(0, -1, 0)
 
 -- a ray every 360/WALL_DIRECTIONS degrees can miss a wall that sits between two rays,
 -- so we make the rays a little longer than the radius to cover that gap
-local WALL_RAY_LENGTH = RADIUS / math.cos(math.pi / WALL_DIRECTIONS)
+local WALL_RAY_LENGTH = (RADIUS + SKIN_WIDTH) / math.cos(math.pi / WALL_DIRECTIONS)
 
 -- wall rays start just above step height, otherwise a small ledge would block us instead of being stepped on
 local LOW_RAY_HEIGHT = -FEET_OFFSET + STEP_HEIGHT + 0.1
@@ -146,7 +148,7 @@ local function PushOutOfWalls(Root: Bvh.Node, Position: Vector3, MoveDir: Vector
 			-- (a ray hitting at an angle travels further than the wall is away)
 			local Flat = Vector3.new(Normal.X, 0, Normal.Z).Unit
 			local Clearance = Distance * -Dir:Dot(Flat)
-			local Overlap = RADIUS - Clearance
+			local Overlap = RADIUS + SKIN_WIDTH - Clearance
 
 			-- slide: only push sideways, away from the wall
 			if Overlap > 0 then
@@ -291,6 +293,22 @@ function Collision.Resolve(
 
 	WatchForVoid(Grounded, Position, Dt, Root, Grid)
 	return Position, VelocityY, Grounded
+end
+
+--[=[
+	Re-reads `PlayerCollisionRadius` and `SlideSkinWidth` from `PlayerPhysics` config and rebuilds
+	the ray reach and the up/down probe spots. Called through the `Player` facade.
+]=]
+function Collision.Reconfigure()
+	RADIUS = PlayerPhysicsConfig.PlayerCollisionRadius :: number
+	SKIN_WIDTH = PlayerPhysicsConfig.SlideSkinWidth :: number
+	WALL_RAY_LENGTH = (RADIUS + SKIN_WIDTH) / math.cos(math.pi / WALL_DIRECTIONS)
+
+	local NewCorner = RADIUS * 0.7071
+	Spots[2] = Vector3.new(NewCorner, 0, NewCorner)
+	Spots[3] = Vector3.new(NewCorner, 0, -NewCorner)
+	Spots[4] = Vector3.new(-NewCorner, 0, NewCorner)
+	Spots[5] = Vector3.new(-NewCorner, 0, -NewCorner)
 end
 
 return Collision

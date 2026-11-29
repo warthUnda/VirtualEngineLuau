@@ -21,22 +21,17 @@ const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
 
 -- Libraries --
-const CameraConfig = require(ConfigsFolder:WaitForChild("CameraConfig"))
+const CameraConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
 const CameraHelper = require(script.Parent.CameraHelper)
 
 -- Configs --
 const PARK_POSITION = CameraConfig.ScriptableCameraParkPosition :: Vector3
 const FIXED_POSITION = CameraConfig.CameraFixedPosition :: Vector3
 const DEFAULT_CAMERA_CFRAME = CameraConfig.DefaultCameraCFrame :: CFrame
-const DEFAULT_CAMERA_FOV = CameraConfig.DefaultCameraFOV :: number
 const DEFAULT_CAMERA_VIEW = CameraConfig.DefaultCameraView :: string
 const MAX_PITCH_RAD = math.rad(CameraConfig.CameraMaxVerticalAngle :: number) :: number
-const PLAYER_EYE_OFFSET = CameraConfig.CameraPlayerEyeOffset :: number
-const EYE_OFFSET_VEC = Vector3.new(0, PLAYER_EYE_OFFSET, 0) :: Vector3
 const MOUSE_UNLOCK_KEY = CameraConfig.CameraMouseUnlockKey :: Enum.KeyCode
-const LOOK_SENSITIVITY = CameraConfig.CameraLookSensitivity :: number
 const STEP_SMOOTHING = CameraConfig.CameraStepSmoothing :: number
-const STEP_SMOOTHING_MAX_DELTA = CameraConfig.CameraStepSmoothingMaxDelta :: number
 
 export type CameraObject = {
 	ClassName: string,
@@ -160,7 +155,7 @@ local function updateMouseLook(CamObj: CameraObject)
 			CamObj.CameraRotation,
 			Vector3.new(MouseDelta.X, MouseDelta.Y, 0),
 			MAX_PITCH_RAD,
-			LOOK_SENSITIVITY
+			CameraConfig.CameraLookSensitivity
 		)
 	end
 end
@@ -174,7 +169,7 @@ local function smoothEyeHeight(TargetY: number, Grounded: boolean, Dt: number?):
 		or Dt == nil
 		or STEP_SMOOTHING <= 0
 		or not Grounded
-		or math.abs(TargetY - Current) > STEP_SMOOTHING_MAX_DELTA
+		or math.abs(TargetY - Current) > (CameraConfig.CameraStepSmoothingMaxDelta :: number)
 	then
 		SmoothedEyeY = TargetY
 		return TargetY
@@ -204,7 +199,7 @@ local function stepCameraTransform(CamObj: CameraObject, Dt: number?)
 		EyePos = CustomHost.Position
 	else
 		const Data = PlayerMod.GetData()
-		const Target = Data.Position + EYE_OFFSET_VEC
+		const Target = Data.Position + Vector3.new(0, CameraConfig.CameraPlayerEyeOffset, 0)
 		EyePos = Vector3.new(Target.X, smoothEyeHeight(Target.Y, Data.Grounded, Dt), Target.Z)
 	end
 
@@ -268,7 +263,7 @@ function CameraService.New(InitialCFrame: CFrame?, InitialFOV: number?): CameraO
 	const RawCamera = {
 		ClassName = "CameraService",
 		CameraCFrame = SeedCF,
-		CameraFOV = InitialFOV or DEFAULT_CAMERA_FOV,
+		CameraFOV = InitialFOV or CameraConfig.DefaultCameraFOV,
 		CameraType = Enum.CameraType.Scriptable,
 		CameraSubject = nil :: Instance?,
 		CameraView = DEFAULT_CAMERA_VIEW,
@@ -428,7 +423,7 @@ function CameraService.Destroy(self: any)
 	disconnectAll(CamObj.ConnectionList)
 end
 
-ActiveCamera = CameraService.New(DEFAULT_CAMERA_CFRAME, DEFAULT_CAMERA_FOV)
+ActiveCamera = CameraService.New(DEFAULT_CAMERA_CFRAME, CameraConfig.DefaultCameraFOV)
 
 if IS_CLIENT then
 	RunService:BindToRenderStep("VirtualEngineCameraLock", Enum.RenderPriority.Camera.Value + 1, function()

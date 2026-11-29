@@ -19,7 +19,7 @@ const RunService = game:GetService("RunService")
 -- Libraries --
 const ConfigsFolder = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const Night = require(ConfigsFolder:WaitForChild("Night"))
+const Night = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("SubSystems"):WaitForChild("Night"))
 const SkyOcclusion = require(script.Parent:WaitForChild("SkyOcclusion"))
 
 -- Configs --

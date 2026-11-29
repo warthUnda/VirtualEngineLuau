@@ -18,7 +18,7 @@ const ControllerFolder = RenderRoot:WaitForChild("Controller")
 const CoreFolder = RenderRoot:WaitForChild("Core")
 
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const CameraConfig = require(ConfigsFolder:WaitForChild("CameraConfig"))
+const CameraConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const CameraService = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraService"))
@@ -38,7 +38,6 @@ const PROPERTIES_STRIDE = EcsConfigs.SettingsStride :: number
 const FRAME_IN_FLIGHT_TIMEOUT = RenderConfig.FrameInFlightTimeout :: number
 const TEXTURE_SYNC_BROADCAST_FRAMES = RenderConfig.TextureSyncBroadcastFrames :: number
 const PARALLEL_STAGE_THRESHOLD = RenderConfig.ParallelStageEntityThreshold :: number
-const USE_BVH_CULL = ((RenderConfig :: any).UseBvhCulling ~= false) :: boolean
 const DEFAULT_CAMERA_VIEW = CameraConfig.DefaultCameraView :: string
 
 export type RenderOptions = {
@@ -109,8 +108,8 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 				self, ChunkIdx, FrameId, UntexTris, UntexBounds, UntexCount, TexTris, TexBounds, TexCount, ChunkRowDiff, StageElapsed
 			)
 		end,
-		function(FrameId, WorkerCpuTime, UploadCpuTime, BandStartY, BandEndY, WorkerIdx)
-			RendererFrameHelper.HandleBandReturned(self, FrameId, WorkerCpuTime, UploadCpuTime, BandStartY, BandEndY, WorkerIdx)
+		function(FrameId, WorkerCpuTime, UploadCpuTime, BandStartY, BandEndY, WorkerIdx, TileSecs, SpriteSecs, CacheHits, CacheMisses)
+			RendererFrameHelper.HandleBandReturned(self, FrameId, WorkerCpuTime, UploadCpuTime, BandStartY, BandEndY, WorkerIdx, TileSecs, SpriteSecs, CacheHits, CacheMisses)
 		end,
 		function(): (number, EditableImage?)
 			return self.CurrentFrame, self.EditableImage
@@ -173,7 +172,7 @@ function Renderer.DrawFrame(
 
 	local StageStorage: EcsTypes.EcsStorageTable = Storage
 	local RawVisibleCount, PackedCount = SceneCount, SceneCount
-	if USE_BVH_CULL and SceneCount > 0 then
+	if RenderConfig.UseBvhCulling and SceneCount > 0 then
 		local CullBvh = self.CullBvh
 		if CullBvh == nil then
 			CullBvh = EntityBvh.new(SceneCount)

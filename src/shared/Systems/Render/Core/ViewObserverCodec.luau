@@ -14,13 +14,12 @@ const RunService = game:GetService("RunService") :: RunService
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const CameraConfig = require(ConfigsFolder:WaitForChild("CameraConfig"))
-const PlayerConfig = require(ConfigsFolder:WaitForChild("PlayerConfig"))
+const CameraConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
+const PlayerConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
 const CameraStore = if RunService:IsClient()
 	then require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
 	else nil
 
-const PADDING_AMOUNT = RenderConfig.CullingPaddingAmount :: number
 const DEFAULT_CAMERA_FOV = CameraConfig.DefaultCameraFOV :: number
 const PLAYER_EYE_OFFSET = PlayerConfig.PlayerEyeOffset :: number
 const OBSERVER_SYNC_INTERVAL = PlayerConfig.ObserverSyncInterval :: number
@@ -55,7 +54,7 @@ function ViewObserverCodec.ComputeBackPadding(CamPos: Vector3, PlayerPosition: V
 	const DiffX = CamPos.X - PlayerPosition.X :: number
 	const DiffY = CamPos.Y - (PlayerPosition.Y + PLAYER_EYE_OFFSET) :: number
 	const DiffZ = CamPos.Z - PlayerPosition.Z :: number
-	return math.sqrt(DiffX * DiffX + DiffY * DiffY + DiffZ * DiffZ) * PADDING_AMOUNT
+	return math.sqrt(DiffX * DiffX + DiffY * DiffY + DiffZ * DiffZ) * (RenderConfig.CullingPaddingAmount :: number)
 end
 
 function ViewObserverCodec.WriteObserverPayload(

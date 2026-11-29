@@ -14,7 +14,7 @@ const ControllerTheoryConfig =
 
 const MIN_SCORE = ControllerTheoryConfig.ControllerMinScore :: number
 const MAX_SCORE = ControllerTheoryConfig.ControllerMaxScore :: number
-const DEFAULT_FREE_RESERVE = ControllerTheoryConfig.ControllerFreeTimeReserve :: number
+const MILLISECONDS_PER_SECOND = 1000 :: number
 const DOWN_GAIN = ControllerTheoryConfig.ControllerDownGain :: number
 const UP_GAIN = ControllerTheoryConfig.ControllerUpGain :: number
 const DERIVATIVE_GAIN = ControllerTheoryConfig.ControllerDerivativeGain :: number
@@ -82,7 +82,7 @@ function ControllerTheoryMath.ComputeBudgetAllocation(
 	const SafeAtmo = math.max(0, AtmosphereFrameTime) :: number
 	const SafeRenderer = math.max(0, RendererFrameTime) :: number
 	const SafeWhere = math.max(0, WhereInFrame) :: number
-	const SafeReserve = math.max(0, (FreeTimeReserve or DEFAULT_FREE_RESERVE) :: number) :: number
+	const SafeReserve = math.max(0, (FreeTimeReserve or (ControllerTheoryConfig.ControllerFreeTimeReserve :: number) / MILLISECONDS_PER_SECOND) :: number) :: number
 	const UsableTargetTime = math.max(1e-4, TargetFrameTime - SafeReserve) :: number
 	const ManagedSum = SafeAtmo + SafeRenderer :: number
 

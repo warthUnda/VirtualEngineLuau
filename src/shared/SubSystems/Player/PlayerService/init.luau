@@ -11,7 +11,7 @@ const Players = game:GetService("Players") :: Players
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-const PlayerConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("PlayerConfig"))
+const PlayerConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
 const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))

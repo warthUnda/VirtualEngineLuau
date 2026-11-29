@@ -1,35 +1,57 @@
--- health bar for the local player, built in code so StarterGui stays empty
--- the numbers come from Combat (the server), the client never decides health
+--!strict
+--!native
+--!optimize 2
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
+--[=[
+	@class HealthBar
+	Client HUD health bar synced from both the `Player` OOP object and server `Combat` updates.
+]=]
 
-local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
-local ClientGameplay = script.Parent.Parent
+-- Services --
+const Players = game:GetService("Players") :: Players
+const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
+const TweenService = game:GetService("TweenService") :: TweenService
 
-local DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
-local Combat = require(ClientGameplay:WaitForChild("Combat"))
+-- Static References --
+const SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
+const ClientGameplay = script.Parent.Parent
 
-local MaxHealth = DamageConfigs.MaxHealth
+-- Libraries --
+const DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
+const PlayerFacade = require(SharedGameplay:WaitForChild("SubSystems"):WaitForChild("Player"))
+const Combat = require(ClientGameplay:WaitForChild("Combat"))
 
-local BAR_SIZE = Vector2.new(300, 22)
-local BOTTOM_OFFSET = 24
-local FULL_COLOR = Color3.fromRGB(80, 200, 90)
-local EMPTY_COLOR = Color3.fromRGB(215, 55, 55)
-local TWEEN_INFO = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+-- Configs --
+const DEFAULT_MAX_HEALTH = DamageConfigs.MaxHealth :: number
+const BAR_SIZE = Vector2.new(300, 22)
+const BOTTOM_OFFSET = 24 :: number
+const FULL_COLOR = Color3.fromRGB(80, 200, 90)
+const EMPTY_COLOR = Color3.fromRGB(215, 55, 55)
+const TWEEN_INFO = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
+-- Variables --
+local Initialized = false :: boolean
+
+-- Tables --
 local HealthBar = {}
 
-local Initialized = false
+-- Functions --
 
+-- ============================================================================
+-- 1. INITIALIZATION
+-- ============================================================================
+
+--[=[
+	Builds the client HealthBar ScreenGui and binds it to `Player.HealthChanged`
+	and `Combat.HealthChanged`.
+]=]
 function HealthBar.Initialize()
 	if Initialized then
 		return
 	end
 
-	local LocalPlayer = Players.LocalPlayer
-	local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
+	const LocalPlayer = Players.LocalPlayer :: Player
+	const PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 10) :: PlayerGui?
 	if not PlayerGui then
 		warn("[HealthBar] PlayerGui didn't load, no health bar")
 		return
@@ -37,14 +59,13 @@ function HealthBar.Initialize()
 
 	Initialized = true
 
-	local ScreenGui = Instance.new("ScreenGui")
+	const ScreenGui = Instance.new("ScreenGui")
 	ScreenGui.Name = "HealthBar"
 	ScreenGui.ResetOnSpawn = false
 	ScreenGui.IgnoreGuiInset = true
-	-- the renderer gui covers the whole screen so this needs to be above it
 	ScreenGui.DisplayOrder = 10
 
-	local Background = Instance.new("Frame")
+	const Background = Instance.new("Frame")
 	Background.Name = "Background"
 	Background.AnchorPoint = Vector2.new(0.5, 1)
 	Background.Position = UDim2.new(0.5, 0, 1, -BOTTOM_OFFSET)
@@ -54,22 +75,22 @@ function HealthBar.Initialize()
 	Background.BorderSizePixel = 0
 	Background.Parent = ScreenGui
 
-	local BackgroundCorner = Instance.new("UICorner")
+	const BackgroundCorner = Instance.new("UICorner")
 	BackgroundCorner.CornerRadius = UDim.new(0, 6)
 	BackgroundCorner.Parent = Background
 
-	local Fill = Instance.new("Frame")
+	const Fill = Instance.new("Frame")
 	Fill.Name = "Fill"
 	Fill.Size = UDim2.fromScale(1, 1)
 	Fill.BackgroundColor3 = FULL_COLOR
 	Fill.BorderSizePixel = 0
 	Fill.Parent = Background
 
-	local FillCorner = Instance.new("UICorner")
+	const FillCorner = Instance.new("UICorner")
 	FillCorner.CornerRadius = UDim.new(0, 6)
 	FillCorner.Parent = Fill
 
-	local Label = Instance.new("TextLabel")
+	const Label = Instance.new("TextLabel")
 	Label.Name = "Label"
 	Label.Size = UDim2.fromScale(1, 1)
 	Label.BackgroundTransparency = 1
@@ -82,25 +103,28 @@ function HealthBar.Initialize()
 
 	ScreenGui.Parent = PlayerGui
 
-	local function Update(Health: number)
-		local Ratio = math.clamp(Health / MaxHealth, 0, 1)
-
+	const Update = function(Health: number, MaxHealthOverride: number?)
+		const MaxHP = MaxHealthOverride or DEFAULT_MAX_HEALTH :: number
+		const Ratio = math.clamp(Health / MaxHP, 0, 1) :: number
 		TweenService:Create(Fill, TWEEN_INFO, {
 			Size = UDim2.fromScale(Ratio, 1),
 			BackgroundColor3 = EMPTY_COLOR:Lerp(FULL_COLOR, Ratio),
 		}):Play()
-
-		Label.Text = `{Health} / {MaxHealth}`
+		Label.Text = `{math.ceil(Health)} / {MaxHP}`
 	end
 
 	Combat.HealthChanged:Connect(function(UserId: number, Health: number)
 		if UserId == LocalPlayer.UserId then
-			Update(Health)
+			Update(Health, DEFAULT_MAX_HEALTH)
 		end
 	end)
 
-	-- whatever we already know, the sync might have landed before this ran
-	Update(Combat.GetHealth(LocalPlayer.UserId))
+	PlayerFacade.HealthChanged:Connect(function(NewHealth: number, MaxHealth: number)
+		Update(NewHealth, MaxHealth)
+	end)
+
+	const PlayerData = PlayerFacade.GetData()
+	Update(PlayerData.Health, PlayerData.MaxHealth)
 end
 
 return HealthBar

@@ -23,19 +23,10 @@ description: Architecture invariants, 250-line modular decomposition, subagent d
 - Execute **one single pass** over the explicit file list provided by the primary agent, then report completion and exit immediately.
 - Follow Sections **4** and **5** strictly.
 - Tactically make code as flat, predictable, and linearly structured as possible to read—**without sacrificing performance, zero-allocation guarantees, type safety, or exact runtime behavior**.
-- Never alter algorithms, buffer strides, parameter orders, return values, or test expectations, and never delete documentation/comments to save lines (documentation and comments do not count toward the 250-line cap).
 
 ---
 
 ## 2. Project Structure, 250-Line Cap & File Placement
-
-### Hard 250-Line Code Limit & Design Patterns
-- **Never write or grow a `.luau` file beyond 250 code lines.**
-- **Documentation and comments do NOT count toward the 250-line limit:** single-line comments (`-- ...`, including `-- Section --` headers and banners) and multi-line documentation/comment blocks (`--[=[ ... ]=]`, `--[[ ... ]]`) are excluded from the line count. Never omit or strip Moonwave docblocks or clarifying comments to fit under 250 lines.
-- When a module approaches 250 non-comment lines, split responsibilities across smaller, single-purpose `.luau` files using:
-  - **Facade Pattern:** Keep a thin public entry module (`init.luau` or `<System>Controller.luau`) that exposes a clean API and delegates implementation steps to focused internal modules.
-  - **Gateway Pattern:** Isolate external Roblox boundaries (`RemoteEvent` / `UnreliableRemoteEvent` wiring, `Actor:SendMessage` / `BindToMessage` transport, `AssetService` / `Players` I/O) in a dedicated gateway module separate from pure domain/math logic.
-  - **Focused Sub-Modules:** Split distinct stages into dedicated sibling files, use names that are accurate to what it will do, do not just name them "Helper.luau" or "codec.luau". Large TestEZ suites should likewise split by sub-feature (`<System><Topic>.spec.luau`), as test runners auto-discover all `*.spec.luau` files.
 
 ### Flat & Deterministic Code Architecture
 - Author all execution paths to be **flat, linear, and deterministic**:
@@ -50,11 +41,6 @@ Inside each subsystem (`src/shared/Utilities/<System>/`, `src/server/Objects/<Sy
 - `Scene/`: Scene synchronization and entity lifecycle cleaners (e.g., `RendererCleaner.client.luau`).
 - `Worker/`: Parallel `Actor` worker scripts (e.g., `ParallelWorker.client.luau`).
 - `<System>.md`: System architecture documentation (required per system; update whenever mechanisms change).
-
-### Helper File Rule (No Inline System `local function`s)
-- Inside production systems (`Core`, `Controller`, `Scene`, `Worker`, `Objects`), do **not** define helper `local function` blocks inside the main script.
-- Extract helper functions into a sibling `.luau` `ModuleScript` next to the main file (`<Name>Helper.luau`, `<Name>Math.luau`, `<Name>Functions.luau`).
-- *Actor Clone Note:* If a script is cloned into an `Actor` alone by `RenderBootstrap.luau` (e.g., `ReplicationReceiver.client.luau`), require its helper via `PlayerScripts` or `ReplicatedStorage` rather than `script.Parent`.
 
 ### Configs (`src/shared/Configs/` & `SystemsConfigs.luau`)
 - Put tunable values that users or gameplay may adjust (resolutions, target FPS, sync intervals, capacities, lighting) into `src/shared/Configs/*Config.luau`, re-export through `src/shared/SystemsConfigs.luau`, and notify the user when adding a new config.

@@ -35,6 +35,8 @@ local ControllerTheory = {
 	StepController = ResourceController.StepController,
 	UpdateWhereInFrame = ResourceController.UpdateWhereInFrame,
 	SetWeights = ResourceController.SetWeights,
+	ApplyConfigWeights = ResourceController.ApplyConfigWeights,
+	SetFreeTimeReserveMs = ResourceController.SetFreeTimeReserveMs,
 	Reset = ResourceController.Reset,
 }
 

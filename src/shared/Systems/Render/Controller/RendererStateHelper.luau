@@ -29,8 +29,12 @@ const TEXTURE_SIZE = RenderConfig.TextureSize :: number
 const UNTEXTURED_STRIDE = RenderConfig.UntexturedBufferLayoutSize :: number
 const TEXTURED_STRIDE = RenderConfig.RenderBufferLayoutSize :: number
 const DEFAULT_GUI_NAME = RenderConfig.RendererScreenGuiName :: string
-const STAGED_TRIANGLE_CAPACITY = RenderConfig.StagedTriangleCapacity :: number
-const CLIP_SCRATCH_BYTES = RenderConfig.ClipScratchBufferBytes :: number
+const TOTAL_PIXELS = (RenderConfig.RenderWidth * RenderConfig.RenderHeight) :: number
+const STAGED_TRIANGLE_CAPACITY = math.max(
+	RenderConfig.MinRenderStagedCapacity,
+	(TOTAL_PIXELS * RenderConfig.WorkerBufferMultiplier) // RenderConfig.RenderBufferLayoutSize
+) :: number
+const CLIP_SCRATCH_BYTES = (RenderConfig.MaxClipPolygonVertices * 24) :: number
 
 local RendererStateHelper = {}
 

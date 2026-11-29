@@ -24,6 +24,7 @@ const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const VerticeFile = require(RenderRoot:WaitForChild("Core"):WaitForChild("VerticeFile"))
 const TileRasterizerMath = require(RenderRoot:WaitForChild("Core"):WaitForChild("TileRasterizerMath"))
+const TileTextureCache = require(RenderRoot:WaitForChild("Core"):WaitForChild("TileTextureCache"))
 const RenderEntityStageHelper = require(RenderRoot:WaitForChild("Controller"):WaitForChild("RenderEntityStageHelper"))
 const TextureTable = require(RenderRoot:WaitForChild("Texture"):WaitForChild("TextureTable"))
 const QuadRendererHelper = require(RenderRoot:WaitForChild("QuadRendererHelper"))
@@ -32,8 +33,11 @@ const MAX_WIDTH, MAX_HEIGHT = RenderConfig.RenderWidth :: number, RenderConfig.R
 const TEXTURE_SIZE = RenderConfig.TextureSize :: number
 const UNTEXTURED_STRIDE = RenderConfig.UntexturedBufferLayoutSize :: number
 const TEXTURED_STRIDE = RenderConfig.RenderBufferLayoutSize :: number
-const MAX_STAGED_TRIS = RenderConfig.WorkerStagedTriangleCapacity :: number
-const CLIP_SCRATCH_BYTES = RenderConfig.ClipScratchBufferBytes :: number
+const MAX_STAGED_TRIS = math.max(
+	RenderConfig.MinWorkerStagedTriangles,
+	(MAX_WIDTH * MAX_HEIGHT * RenderConfig.WorkerBufferMultiplier) // RenderConfig.RenderBufferLayoutSize
+) :: number
+const CLIP_SCRATCH_BYTES = (RenderConfig.MaxClipPolygonVertices * 24) :: number
 const BAND_POOL_SLOTS, STAGE_OUT_BUCKET_BYTES = 4 :: number, 4096 :: number
 
 local TextureWidth, TextureHeight = TEXTURE_SIZE, TEXTURE_SIZE
@@ -186,25 +190,31 @@ SelfActor:BindToMessageParallel("Execute Rendering", function(
 	BandInputCtx.ActiveWidth, BandInputCtx.ActiveHeight = ActiveWidth, ActiveHeight
 	BandInputCtx.BandPixelBuf, BandInputCtx.BandZBuf = BandSlice, BandZSlice
 	BandInputCtx.BandStartY, BandInputCtx.BandEndY = BandStartY, BandEndY
+	const TileStart = os.clock() :: number
 	TileRasterizerMath.RasterizeBandDual(BandInputCtx)
+	const TileSecs = os.clock() - TileStart :: number
+	local SpriteSecs = 0 :: number
 
 	if HasBandSprites and BandZSlice ~= nil and SpriteBuf ~= nil then
+		const SprStart = os.clock() :: number
 		QuadRendererHelper.RasterizeSpriteBand(
 			BandSlice, BandZSlice, ActiveWidth, BandStartY, BandEndY,
 			SpriteBuf, ActiveSpriteCount, TextureBuffers, TextureWidth
 		)
+		SpriteSecs = os.clock() - SprStart
 	end
 
+	const CacheHits, CacheMisses = TileTextureCache.ConsumeStats()
 	const WorkerCompute = os.clock() - WorkerStart :: number
 	const ActiveImg = TargetEditableImage
 	task.synchronize()
 	if ActiveImg ~= nil then
 		const UploadStart = os.clock() :: number
 		ActiveImg:WritePixelsBuffer(Vector2.new(0, BandStartY), Vector2.new(ActiveWidth, BandHeight), BandSlice)
-		BandReturnEvent:Fire(EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, os.clock() - UploadStart, WorkerIdx)
+		BandReturnEvent:Fire(EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, os.clock() - UploadStart, WorkerIdx, TileSecs, SpriteSecs, CacheHits, CacheMisses)
 		return
 	end
-	BandReturnEvent:Fire(BandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, 0, WorkerIdx)
+	BandReturnEvent:Fire(BandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, 0, WorkerIdx, TileSecs, SpriteSecs, CacheHits, CacheMisses)
 end)
 
 SelfActor:SetAttribute("WorkerReady", true)

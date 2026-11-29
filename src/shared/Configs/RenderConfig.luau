@@ -15,8 +15,6 @@ local RenderConfig = {}
 RenderConfig.RenderWidth = 1000 :: number
 --[=[ Base internal render target height ceiling in pixels. ]=]
 RenderConfig.RenderHeight = 1000 :: number
---[=[ Total base pixel count at full internal resolution. ]=]
-RenderConfig.RenderTotalPixels = RenderConfig.RenderWidth * RenderConfig.RenderHeight :: number
 
 --[=[ Name of the PlayerGui ScreenGui hosting the viewport. ]=]
 RenderConfig.RendererScreenGuiName = "RendererScreenGui" :: string
@@ -44,20 +42,8 @@ RenderConfig.MinRenderStagedCapacity = 64 :: number
 --[=[ Minimum staged triangle capacity per parallel worker Actor. ]=]
 RenderConfig.MinWorkerStagedTriangles = 1024 :: number
 
-RenderConfig.StagedTriangleCapacity = math.max(
-	RenderConfig.MinRenderStagedCapacity,
-	(RenderConfig.RenderTotalPixels * RenderConfig.WorkerBufferMultiplier) // RenderConfig.RenderBufferLayoutSize
-) :: number
-
-RenderConfig.WorkerStagedTriangleCapacity = math.max(
-	RenderConfig.MinWorkerStagedTriangles,
-	(RenderConfig.RenderTotalPixels * RenderConfig.WorkerBufferMultiplier) // RenderConfig.RenderBufferLayoutSize
-) :: number
-
 --[=[ Maximum vertices produced by Sutherland-Hodgman 6-plane guard-band clipping. ]=]
 RenderConfig.MaxClipPolygonVertices = 12 :: number
---[=[ Scratch buffer byte size for polygon clipping (12 * 24 bytes). ]=]
-RenderConfig.ClipScratchBufferBytes = RenderConfig.MaxClipPolygonVertices * 24 :: number
 --[=[ Minimum vertex scratch capacity across procedural shape meshes. ]=]
 RenderConfig.MaxShapeVertices = 64 :: number
 
@@ -100,8 +86,6 @@ RenderConfig.MaxTextureTileRepeat = 8 :: number
 RenderConfig.MaxTextureRegistryId = 255 :: number
 --[=[ Number of Clock-LRU pre-shaded texture slots per VM. ]=]
 RenderConfig.ShadedTextureCacheSlots = 16 :: number
---[=[ Byte capacity per pre-shaded texture cache slot. ]=]
-RenderConfig.ShadedTextureSlotBytes = RenderConfig.TextureSize * RenderConfig.TextureSize * 4 :: number
 --[=[ Redundant Actor broadcast frames when EditableImage or textures change. ]=]
 RenderConfig.TextureSyncBroadcastFrames = 3 :: number
 
@@ -130,7 +114,6 @@ RenderConfig.GuardBandScale = 1.25 :: number
 RenderConfig.UseBvhCulling = true :: boolean
 RenderConfig.CullingReferenceFOV = 70 :: number
 RenderConfig.CullingPaddingAmount = 1.03 :: number
-RenderConfig.CullingBaseTanY = 0.7002 :: number
 RenderConfig.CullingBaseBackPadding = 3.5 :: number
 RenderConfig.CullingRadiusPaddingFactor = 0.35 :: number
 RenderConfig.CullingNearClip = 0.4 :: number

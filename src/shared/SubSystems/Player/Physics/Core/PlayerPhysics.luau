@@ -7,7 +7,7 @@ local ConfigsFolder = SharedFolder:WaitForChild("Configs")
 local SystemsFolder = SharedFolder:WaitForChild("Systems")
 
 local Bvh = require(SystemsFolder:WaitForChild("Bvh"))
-local Configs = require(ConfigsFolder:WaitForChild("PlayerPhysics"))
+local Configs = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
 
 local PlayerPhysics = {}
 
@@ -147,13 +147,13 @@ local function CastHorizontalRays(Position: Vector3, Headroom: number, BvhRoot: 
 
 	for Index = 1, HORIZONTAL_RAY_COUNT do
 		local Dir = HORIZONTAL_DIRECTIONS[Index]
-		local Hit, Distance = Bvh.raycast(BvhRoot, RayOrigin, Dir, Configs.PlayerRadius)
+		local Hit, Distance = Bvh.raycast(BvhRoot, RayOrigin, Dir, Configs.PlayerCollisionRadius)
 
 		if Hit and Distance then
 			-- If this obstacle is shorter than the step-over open range and we have headroom,
 			-- do not block horizontal movement on it and compute how far up the player should rise.
 			if CanStepOver then
-				local HighHit = Bvh.raycast(BvhRoot, StepProbeOrigin, Dir, Configs.PlayerRadius)
+				local HighHit = Bvh.raycast(BvhRoot, StepProbeOrigin, Dir, Configs.PlayerCollisionRadius)
 				if not HighHit then
 					local StepDownOrigin = Vector3.new(
 						Hit.position.X + Dir.X * Configs.SlideSkinWidth,
@@ -193,7 +193,7 @@ local function CastHorizontalRays(Position: Vector3, Headroom: number, BvhRoot: 
 				FlatNormal = -Dir
 			end
 
-			local Weight = math.max(Configs.PlayerRadius - Distance, EPSILON)
+			local Weight = math.max(Configs.PlayerCollisionRadius - Distance, EPSILON)
 			AccumulatedNormal += FlatNormal * Weight
 
 			if Distance < ClosestDistance then
@@ -284,7 +284,7 @@ function PlayerPhysics.ApplyMovement(
 		-- One or more rays hit: compute a new direction offset from the hit normal to enable sliding.
 		local WallNormal = HorizontalHits.Normal
 		local SlideDir = ComputeSlideDirection(ActiveMoveDir, WallNormal)
-		local Penetration = (Configs.PlayerRadius + Configs.SlideSkinWidth) - HorizontalHits.ClosestDistance
+		local Penetration = (Configs.PlayerCollisionRadius + Configs.SlideSkinWidth) - HorizontalHits.ClosestDistance
 		local DeltaFromCurrent = FlattenHorizontal(ActivePosition - CurrentPosition):Dot(WallNormal)
 		local RemainingPenetration = Penetration + DeltaFromCurrent
 		local PushOut = if RemainingPenetration > 0 then WallNormal * RemainingPenetration else Vector3.zero

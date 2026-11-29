@@ -84,7 +84,8 @@ function RenderWorkerGateway.InitializeWorkers(
 	) -> (),
 	OnBandReturned: (
 		FrameId: number, WorkerCpuTime: number, UploadCpuTime: number,
-		BandStartY: number?, BandEndY: number?, WorkerIdx: number?
+		BandStartY: number?, BandEndY: number?, WorkerIdx: number?,
+		TileSecs: number?, SpriteSecs: number?, CacheHits: number?, CacheMisses: number?
 	) -> (),
 	GetActiveFrameAndImage: () -> (number, EditableImage?)
 ): ({ Actor }, Folder?, { RBXScriptConnection })
@@ -109,7 +110,8 @@ function RenderWorkerGateway.InitializeWorkers(
 		Connections,
 		BandReturnEvent.Event:Connect(function(
 			BandPixelSlice: buffer, FrameId: number, BandStartY: number, BandEndY: number,
-			BandWidth: number, WorkerComputeSeconds: number?, WorkerUploadSeconds: number?, WorkerIdx: number?
+			BandWidth: number, WorkerComputeSeconds: number?, WorkerUploadSeconds: number?, WorkerIdx: number?,
+			TileSecs: number?, SpriteSecs: number?, CacheHits: number?, CacheMisses: number?
 		)
 			const ActiveFrameId: number, ActiveImg: EditableImage? = GetActiveFrameAndImage()
 			if FrameId ~= ActiveFrameId then return end
@@ -119,7 +121,7 @@ function RenderWorkerGateway.InitializeWorkers(
 				ActiveImg:WritePixelsBuffer(Vector2.new(0, BandStartY), Vector2.new(BandWidth, BandEndY - BandStartY + 1), BandPixelSlice)
 				UploadElapsed += os.clock() - UploadStart
 			end
-			OnBandReturned(FrameId, (WorkerComputeSeconds or 0) :: number, UploadElapsed, BandStartY, BandEndY, WorkerIdx)
+			OnBandReturned(FrameId, (WorkerComputeSeconds or 0) :: number, UploadElapsed, BandStartY, BandEndY, WorkerIdx, TileSecs, SpriteSecs, CacheHits, CacheMisses)
 		end)
 	)
 

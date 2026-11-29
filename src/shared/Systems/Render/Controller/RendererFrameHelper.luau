@@ -17,6 +17,7 @@ const RenderWorkerGateway = require(script.Parent:WaitForChild("RenderWorkerGate
 const WorkerPartitionHelper = require(script.Parent:WaitForChild("WorkerPartitionHelper"))
 const RendererSyncHelper = require(script.Parent:WaitForChild("RendererSyncHelper"))
 const Shadows = require(script.Parent:WaitForChild("Shadows"))
+const RenderPerfProbe = require(script.Parent:WaitForChild("RenderPerfProbe"))
 
 local RendererFrameHelper = {}
 
@@ -214,11 +215,16 @@ function RendererFrameHelper.HandleBandReturned(
 	UploadCpuTime: number,
 	BandStartY: number?,
 	BandEndY: number?,
-	WorkerIdx: number?
+	WorkerIdx: number?,
+	TileSecs: number?,
+	SpriteSecs: number?,
+	CacheHits: number?,
+	CacheMisses: number?
 )
 	if FrameId ~= Self.CurrentFrame then
 		return
 	end
+	RenderPerfProbe.RecordWorkerDetail(WorkerIdx, TileSecs, SpriteSecs, CacheHits, CacheMisses)
 	if WorkerCpuTime > Self.MaxWorkerCpuTime then
 		Self.MaxWorkerCpuTime = WorkerCpuTime
 	end
@@ -254,6 +260,7 @@ function RendererFrameHelper.HandleBandReturned(
 
 	Self.Received = 0
 	Self.FrameInFlight = false
+	RenderPerfProbe.RecordFrameComplete(Self)
 	if Self.OnControllerFeedback then
 		Self.OnControllerFeedback(Self.LastGatherCpuTime + Self.MaxStageCpuTime + Self.MaxWorkerCpuTime + Self.UploadCpuTime)
 	end

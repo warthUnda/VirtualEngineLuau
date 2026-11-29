@@ -15,7 +15,7 @@ const OopLinkerHelper = require(script:WaitForChild("OopLinkerHelper"))
 
 -- Configs --
 const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
-const MAX_OOP_OBJECTS = EcsConfigs.MaxOopObjects :: number
+const MAX_OOP_OBJECTS = OopListModule.MaxOopObjects :: number
 const DEFAULT_MAX_ENTITIES = EcsConfigs.MaxEntities :: number
 
 -- Tables --

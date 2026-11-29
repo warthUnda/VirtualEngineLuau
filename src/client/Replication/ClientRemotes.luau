@@ -9,7 +9,7 @@
 
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
-const PlayerConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
+const PlayerConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
 
 export type ClientRemoteSet = {
 	ReplicateRemote: RemoteEvent,

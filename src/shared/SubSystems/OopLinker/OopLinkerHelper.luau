@@ -7,12 +7,11 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStor
 
 -- Libraries --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const OopListModule = require(script.Parent:WaitForChild("OopList"))
 
 -- Configs --
-const MAX_OOP_OBJECTS = EcsConfigs.MaxOopObjects :: number
+const MAX_OOP_OBJECTS = OopListModule.MaxOopObjects :: number
 
 -- Tables --
 local OopLinkerHelper = {}

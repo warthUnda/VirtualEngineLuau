@@ -9,7 +9,7 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStor
 const EcsConfigs = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 
 -- Configs --
-const CAPACITY = EcsConfigs.OopListCapacity :: number
+const CAPACITY = bit32.lshift(1, EcsConfigs.OopIdBitCount :: number) :: number
 
 export type OopPoolState = {
 	OopList: { any },
@@ -27,6 +27,9 @@ const SharedAllocatedFlags = buffer.create(CAPACITY)
 
 -- Tables --
 local OopModule = {}
+
+OopModule.Capacity = CAPACITY
+OopModule.MaxOopObjects = CAPACITY - 1 :: number
 
 OopModule.OopList = table.create(CAPACITY) :: { any }
 OopModule.SharedPool = {

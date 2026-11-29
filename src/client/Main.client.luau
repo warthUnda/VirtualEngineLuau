@@ -2,6 +2,7 @@
 --!native
 --!optimize 2
 
+-- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 const RunService = game:GetService("RunService") :: RunService
 
@@ -9,6 +10,7 @@ if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
+-- Static References --
 const ClientFolder = script.Parent
 const ClientGameplayFolder = ClientFolder.Parent:WaitForChild("ClientGameplay")
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
@@ -16,12 +18,14 @@ const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const SystemsFolder = SharedFolder:WaitForChild("Systems")
 const SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
 
+-- Libraries --
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsStorage = require(ClientFolder:WaitForChild("EcsStorage"))
 const Player = require(SubSystemsFolder:WaitForChild("Player"))
 const CameraService = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraService"))
 const CameraStore = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
 const Combat = require(ClientGameplayFolder:WaitForChild("Combat"))
+const EnemyGameplay = require(ClientGameplayFolder:WaitForChild("Enemies"))
 const Renderer = require(SystemsFolder:WaitForChild("Render"))
 const Shadows = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Controller"):WaitForChild("Shadows"))
 const BVH = require(SystemsFolder:WaitForChild("Bvh"))
@@ -32,16 +36,14 @@ const Sun = require(ClientFolder:WaitForChild("Sun"))
 const SkyOcclusion = require(ClientFolder:WaitForChild("SkyOcclusion"))
 const HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
 const OopLinker = require(SubSystemsFolder:WaitForChild("OopLinker"))
-const SpriteGameObject = require(SubSystemsFolder:WaitForChild("GameObject"):WaitForChild("SpriteGameObject"))
 const ReplicationReceiver = require(ClientFolder:WaitForChild("Replication"):WaitForChild("ReplicationReceiver"))
 const ReplicationSender = require(ClientFolder:WaitForChild("Replication"):WaitForChild("ReplicationSender"))
 
+-- Configs --
 const REPLICATION_ENABLED = EcsConfigs.ReplicationEnabled :: boolean
 const PLAYER_CENTER_TO_FEET = 3 :: number
-const TEST_SPRITE_CENTER = Vector3.new(0, 6, -14)
-const TEST_SPRITE_RADIUS = 6 :: number
-const TEST_SPRITE_SPEED = 1.5 :: number
 
+-- Local Functions --
 local function rebuildTriangleBvh(): BVH.Node?
 	return BVH.BuildFromStorage(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 end
@@ -55,6 +57,7 @@ local function getSpawnPosition(): Vector3
 	return Vector3.new(0, 10, 0)
 end
 
+-- Variables --
 local BvhDirty = false :: boolean
 const OopLinkerInstance = OopLinker.new(EcsStorage.GetStorage())
 OopLinkerInstance:ConnectEntityFreed(EcsStorage.EntityFreed)
@@ -88,25 +91,18 @@ RendererInstance:Init()
 Sun.Initialize()
 
 const HashGridService = HashGrid.new(EcsStorage.GetStorage())
+const SpawnPosition = getSpawnPosition()
 const PlayerInstance = Player.new()
-PlayerInstance:Initialize(getSpawnPosition())
+PlayerInstance:Initialize(SpawnPosition)
 
-local TestSprite: SpriteGameObject.SpriteGameObject? = nil
-local TestSpriteAngle = 0 :: number
-
+const EnemyController = EnemyGameplay.New()
 task.spawn(function()
-	const CreatedSprite = SpriteGameObject.new({
-		Position = TEST_SPRITE_CENTER + Vector3.new(TEST_SPRITE_RADIUS, 0, 0),
-		Size = Vector3.new(5, 5, 1),
-		TextureUrl = "rbxassetid://106274802885406",
-		TextureName = "TestOrbitSprite",
-		BillboardMode = "Cylindrical",
-	})
-	OopLinkerInstance:AddStandaloneOopObject(CreatedSprite)
-	TestSprite = CreatedSprite
+	EnemyController:SpawnEnemies(OopLinkerInstance, SpawnPosition, BvhRoot)
 end)
 
-Combat.Initialize()
+Combat.Initialize(PlayerInstance, function(AimDirection: Vector3)
+	EnemyController:HandlePlayerAttack(PlayerInstance, AimDirection, BvhRoot)
+end)
 HealthBar.Initialize()
 HashGridService:Rebuild(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 
@@ -118,16 +114,6 @@ RunService.RenderStepped:Connect(function(Dt: number)
 	debug.profilebegin("EcsStorage_UpdateMovingParts")
 	if not REPLICATION_ENABLED then
 		EcsStorage.UpdateMovingParts()
-	end
-	if TestSprite then
-		TestSpriteAngle += Dt * TEST_SPRITE_SPEED
-		const Offset = Vector3.new(
-			math.cos(TestSpriteAngle) * TEST_SPRITE_RADIUS,
-			0,
-			math.sin(TestSpriteAngle) * TEST_SPRITE_RADIUS
-		)
-		TestSprite:SetPosition(TEST_SPRITE_CENTER + Offset)
-		TestSprite:SetDirection(Vector3.new(-math.sin(TestSpriteAngle), 0, math.cos(TestSpriteAngle)))
 	end
 	debug.profileend()
 
@@ -141,6 +127,10 @@ RunService.RenderStepped:Connect(function(Dt: number)
 
 	debug.profilebegin("Player_Step")
 	PlayerInstance:Step(Dt, BvhRoot, HashGridService)
+	debug.profileend()
+
+	debug.profilebegin("EnemyGameplay_Step")
+	EnemyController:Step(Dt, PlayerInstance, BvhRoot, SpawnPosition)
 	debug.profileend()
 
 	debug.profilebegin("CameraService_Step")

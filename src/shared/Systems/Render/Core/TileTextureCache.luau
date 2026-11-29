@@ -12,7 +12,7 @@ const RenderConfig = require(script.Parent.Parent.Parent.Parent:WaitForChild("Co
 
 const CACHE_SLOT_COUNT = (RenderConfig.ShadedTextureCacheSlots or 16) :: number
 const DEFAULT_TEX_SIZE = (RenderConfig.TextureSize or 64) :: number
-const MAX_TEX_SLOT_BYTES = (RenderConfig.ShadedTextureSlotBytes or (DEFAULT_TEX_SIZE * DEFAULT_TEX_SIZE * 4)) :: number
+const MAX_TEX_SLOT_BYTES = (DEFAULT_TEX_SIZE * DEFAULT_TEX_SIZE * 4) :: number
 
 local ClockHand = 1 :: number
 local LastHitSlot = 1 :: number
@@ -27,6 +27,14 @@ for SlotIdx = 1, CACHE_SLOT_COUNT do
 end
 
 local TileTextureCache = {}
+local StatHits = 0 :: number
+local StatMisses = 0 :: number
+
+function TileTextureCache.ConsumeStats(): (number, number)
+	const H, M = StatHits, StatMisses
+	StatHits, StatMisses = 0, 0
+	return H, M
+end
 
 --[=[
 	Probes the Clock-LRU cache without allocating or shading on a miss.
@@ -42,6 +50,7 @@ function TileTextureCache.FindCached(ActiveTex: buffer, ShadeKey: number, TotalB
 		and CachedByteLens[LastHitSlot] == TotalBytes
 	then
 		CachedRefBits[LastHitSlot] = 1
+		StatHits += 1
 		return CachedShadedBufs[LastHitSlot]
 	end
 
@@ -53,6 +62,7 @@ function TileTextureCache.FindCached(ActiveTex: buffer, ShadeKey: number, TotalB
 		then
 			LastHitSlot = SlotIdx
 			CachedRefBits[SlotIdx] = 1
+			StatHits += 1
 			return CachedShadedBufs[SlotIdx]
 		end
 	end
@@ -79,6 +89,7 @@ function TileTextureCache.GetShadedTexture(
 	if Hit ~= nil then
 		return Hit
 	end
+	StatMisses += 1
 
 	local TargetSlot = ClockHand :: number
 	for _ = 1, CACHE_SLOT_COUNT * 2 do

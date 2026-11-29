@@ -21,11 +21,12 @@ const ResourceControllerHelper = require(script.Parent:WaitForChild("ResourceCon
 const CONTROLLER_ENABLED = if ControllerTheoryConfig.ControllerEnabled ~= nil
 	then ControllerTheoryConfig.ControllerEnabled :: boolean
 	else true
-const TARGET_FRAME_TIME = ControllerTheoryConfig.ControllerTargetFrameTime :: number
-const FREE_TIME_RESERVE = ControllerTheoryConfig.ControllerFreeTimeReserve :: number
-const USABLE_FRAME_TIME = math.max(1e-4, TARGET_FRAME_TIME - FREE_TIME_RESERVE) :: number
-const DEFAULT_RENDERER_WEIGHT = ControllerTheoryConfig.ControllerRendererWeight :: number
-const DEFAULT_ATMO_WEIGHT = ControllerTheoryConfig.ControllerAtmosphereWeight :: number
+const MILLISECONDS_PER_SECOND = 1000 :: number
+const TARGET_FRAME_TIME = (1 / ControllerTheoryConfig.ControllerTargetFPS) :: number
+local FREE_TIME_RESERVE = (ControllerTheoryConfig.ControllerFreeTimeReserve :: number) / MILLISECONDS_PER_SECOND
+local USABLE_FRAME_TIME = math.max(1e-4, TARGET_FRAME_TIME - FREE_TIME_RESERVE) :: number
+local DEFAULT_RENDERER_WEIGHT = ControllerTheoryConfig.ControllerRendererWeight :: number
+local DEFAULT_ATMO_WEIGHT = ControllerTheoryConfig.ControllerAtmosphereWeight :: number
 const MAX_SCORE = ControllerTheoryConfig.ControllerMaxScore :: number
 const INITIAL_SCORE = ControllerTheoryConfig.ControllerInitialScore :: number
 
@@ -193,6 +194,28 @@ function ResourceController.SetWeights(RendererWeight: number, AtmosphereWeight:
 	const WeightSum = ClampedR + ClampedA :: number
 	if WeightSum <= 1e-6 then return end
 	SingletonState.Weights.Renderer, SingletonState.Weights.Atmosphere = ClampedR / WeightSum, ClampedA / WeightSum
+end
+
+--[=[
+	Re-reads `ControllerRendererWeight` / `ControllerAtmosphereWeight` from `ControllerTheoryConfig`
+	and applies them as the live and default (`Reset`) weights.
+]=]
+function ResourceController.ApplyConfigWeights()
+	DEFAULT_RENDERER_WEIGHT = ControllerTheoryConfig.ControllerRendererWeight :: number
+	DEFAULT_ATMO_WEIGHT = ControllerTheoryConfig.ControllerAtmosphereWeight :: number
+	ResourceController.SetWeights(DEFAULT_RENDERER_WEIGHT, DEFAULT_ATMO_WEIGHT)
+end
+
+--[=[
+	Sets the free-time reserve kept out of the managed budget.
+
+	@param ReserveMilliseconds number -- Reserve in milliseconds (`4` = 4 ms).
+]=]
+function ResourceController.SetFreeTimeReserveMs(ReserveMilliseconds: number)
+	const ReserveSeconds = math.max(0, ReserveMilliseconds) / MILLISECONDS_PER_SECOND :: number
+	FREE_TIME_RESERVE = ReserveSeconds
+	USABLE_FRAME_TIME = math.max(1e-4, TARGET_FRAME_TIME - ReserveSeconds)
+	SingletonState.FreeTimeReserve = ReserveSeconds
 end
 
 function ResourceController.Reset()

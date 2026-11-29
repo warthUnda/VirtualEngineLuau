@@ -90,6 +90,25 @@ function OopLinker:AddOopObjectToEcs(
 	return OopId
 end
 
+function OopLinker:AddStandaloneOopObject(OopObject: any): number?
+	if OopObject == nil then
+		return nil
+	end
+
+	local OopId = AllocateOopId()
+	if not OopId then
+		warn("[OopLinker] Maximum OOP object limit reached:", MaxOopObjects)
+		return nil
+	end
+
+	OopList.OopList[OopId] = OopObject
+	if type(OopObject) == "table" then
+		OopObject.OopId = OopId
+	end
+
+	return OopId
+end
+
 function OopLinker:GetOopObjectFromEcs(EntityId: number, EcsStorage: EcsTypes.EcsStorageTable?): any
 	local Storage = EcsStorage or self.EcsStorage
 	if not Storage or EntityId < 1 or EntityId > MaxEntities then

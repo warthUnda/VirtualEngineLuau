@@ -1,4 +1,4 @@
--- controla o movimento, a gravidade e o pulo do jogador local
+-- controls the movement, gravity and jump of the local player
 
 local replicatedstorage = game:GetService("ReplicatedStorage")
 

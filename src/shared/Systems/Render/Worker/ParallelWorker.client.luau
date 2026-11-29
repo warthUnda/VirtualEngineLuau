@@ -51,6 +51,7 @@ local TargetEditableImage: EditableImage? = nil
 const EmptyPayload = buffer.create(0) :: buffer
 local CachedDiffOut = EmptyPayload :: buffer
 local CachedBandSlice = EmptyPayload :: buffer
+local CachedBandZSlice = EmptyPayload :: buffer
 const StageUntexTris = buffer.create(MAX_STAGED_TRIS * UNTEXTURED_STRIDE) :: buffer
 const StageUntexBounds = buffer.create(MAX_STAGED_TRIS * 4) :: buffer
 const StageTexTris = buffer.create(MAX_STAGED_TRIS * TEXTURED_STRIDE) :: buffer
@@ -100,6 +101,7 @@ const BandInputCtx: TileRasterizerMath.BandRenderInput = {
 	ActiveWidth = MAX_WIDTH,
 	ActiveHeight = MAX_HEIGHT,
 	BandPixelBuf = EmptyPayload,
+	BandZBuf = EmptyPayload,
 	BandStartY = 0,
 	BandEndY = 0,
 }
@@ -214,7 +216,7 @@ SelfActor:BindToMessageParallel(
 		if BandStartY > BandEndY then
 			const Elapsed = os.clock() - WorkerStart :: number
 			task.synchronize()
-			BandReturnEvent:Fire(EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, Elapsed, 0)
+			BandReturnEvent:Fire(EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, Elapsed, 0, EmptyPayload)
 			return
 		end
 
@@ -222,6 +224,7 @@ SelfActor:BindToMessageParallel(
 		const BandBytes = BandHeight * ActiveWidth * 4 :: number
 		if BandBytes ~= CachedBandBytes then
 			CachedBandSlice = buffer.create(BandBytes)
+			CachedBandZSlice = buffer.create(BandBytes)
 			CachedBandBytes = BandBytes
 		end
 
@@ -235,22 +238,14 @@ SelfActor:BindToMessageParallel(
 		BandInputCtx.ActiveWidth = ActiveWidth
 		BandInputCtx.ActiveHeight = ActiveHeight
 		BandInputCtx.BandPixelBuf = CachedBandSlice
+		BandInputCtx.BandZBuf = CachedBandZSlice
 		BandInputCtx.BandStartY = BandStartY
 		BandInputCtx.BandEndY = BandEndY
 		TileRasterizerMath.RasterizeBandDual(BandInputCtx)
 		const WorkerCompute = os.clock() - WorkerStart :: number
 
-		const ActiveImg = TargetEditableImage
 		task.synchronize()
-		if ActiveImg ~= nil then
-			const UploadStart = os.clock() :: number
-			ActiveImg:WritePixelsBuffer(Vector2.new(0, BandStartY), Vector2.new(ActiveWidth, BandHeight), CachedBandSlice)
-			const UploadElapsed = os.clock() - UploadStart :: number
-			BandReturnEvent:Fire(EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, UploadElapsed)
-			return
-		end
-
-		BandReturnEvent:Fire(CachedBandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, 0)
+		BandReturnEvent:Fire(CachedBandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, 0, CachedBandZSlice)
 	end
 )
 

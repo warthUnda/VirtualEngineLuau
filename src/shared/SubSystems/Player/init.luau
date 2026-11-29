@@ -5,7 +5,7 @@ local replicatedstorage = game:GetService("ReplicatedStorage")
 local systems = replicatedstorage:WaitForChild("Shared"):WaitForChild("Systems")
 local bvh = require(systems:WaitForChild("Bvh"))
 local hashgrid = require(systems:WaitForChild("HashGrid"))
-local movementapplier = require(script.MovementApplier)
+local movementapplier = require(script:WaitForChild("Physics"):WaitForChild("Controller"):WaitForChild("MovementApplier"))
 local collision = require(script.Collision)
 
 local move_speed = 16

@@ -1,9 +1,59 @@
 import json
+import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
-WORKSPACE_ROOT = Path(__file__).resolve().parents[4]
+
+def _infer_own_workspace_root(script_file: Path) -> Path:
+    resolved_script = script_file.resolve()
+    for parent in resolved_script.parents:
+        if parent.name in (".agent", ".agents") and parent.parent != parent:
+            return parent.parent
+    for parent in resolved_script.parents:
+        if parent.name == "plugins" and parent.parent != parent:
+            return parent.parent
+    return resolved_script.parents[4]
+
+
+def _register_allowed_root(roots: list[Path], candidate: Path) -> None:
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return
+    key = str(resolved).lower()
+    if all(str(existing).lower() != key for existing in roots):
+        roots.append(resolved)
+
+
+def _build_allowed_roots() -> list[Path]:
+    script_file = Path(__file__).resolve()
+    roots: list[Path] = []
+    _register_allowed_root(roots, _infer_own_workspace_root(script_file))
+    mcp_cfg_path = script_file.parent.parent / "mcp_config.json"
+    if mcp_cfg_path.is_file():
+        try:
+            cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
+            server_cfg = (cfg.get("mcpServers") or {}).get("compact-reader") or {}
+            for cfg_arg in server_cfg.get("args") or []:
+                if isinstance(cfg_arg, str) and cfg_arg and not cfg_arg.startswith("-") and not cfg_arg.endswith(".py"):
+                    _register_allowed_root(roots, Path(cfg_arg))
+        except Exception:
+            pass
+    for arg in sys.argv[1:]:
+        if arg and not arg.startswith("-"):
+            _register_allowed_root(roots, Path(arg))
+    env_roots = os.environ.get("COMPACT_READER_ROOTS", "")
+    if env_roots:
+        for entry in env_roots.split(os.pathsep):
+            if entry.strip():
+                _register_allowed_root(roots, Path(entry.strip()))
+    return roots
+
+
+ALLOWED_ROOTS = _build_allowed_roots()
+WORKSPACE_ROOT = ALLOWED_ROOTS[0]
 PROTOCOL_VERSION = "2024-11-05"
 LONG_BRACKET_RE = re.compile(r"\[(=*)\[")
 
@@ -137,15 +187,22 @@ def strip_luau_comments(
     return "\n".join(result_lines)
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def resolve_safe_path(raw_path: str) -> Path:
     candidate = Path(raw_path)
     if not candidate.is_absolute():
-        candidate = WORKSPACE_ROOT / candidate
+        matched = next((root / candidate for root in ALLOWED_ROOTS if (root / candidate).exists()), None)
+        candidate = matched if matched is not None else (WORKSPACE_ROOT / candidate)
     resolved = candidate.resolve()
-    try:
-        resolved.relative_to(WORKSPACE_ROOT.resolve())
-    except ValueError as exc:
-        raise ValueError(f"Path outside workspace is not allowed: {raw_path}") from exc
+    if not any(_is_within(resolved, root) for root in ALLOWED_ROOTS):
+        raise ValueError(f"Path outside workspace is not allowed: {raw_path}")
     norm = str(resolved).replace("\\", "/").lower()
     if (norm.endswith("/skill.md") or norm == "skill.md") and "/.agent/" not in norm and "/.agents/" not in norm:
         raise ValueError("Reading SKILL.md outside .agent/ is blocked by workspace policy.")
@@ -189,13 +246,20 @@ def handle_request(req: dict) -> dict | None:
         return None
 
     if method == "initialize":
+        for root_entry in params.get("roots") or []:
+            uri = root_entry.get("uri") if isinstance(root_entry, dict) else None
+            if isinstance(uri, str) and uri.startswith("file://"):
+                parsed = urlparse(uri)
+                uri_path = unquote(parsed.path.lstrip("/")) if os.name == "nt" else unquote(parsed.path)
+                if uri_path:
+                    _register_allowed_root(ALLOWED_ROOTS, Path(uri_path))
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "compact-reader", "version": "1.0.0"},
+                "serverInfo": {"name": "compact-reader", "version": "1.1.0"},
             },
         }
 

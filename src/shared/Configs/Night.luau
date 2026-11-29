@@ -33,7 +33,7 @@ const FOLLOW_REAL_SUN = true :: boolean
 const SUN_MIN_LIGHT_HEIGHT = 0.15 :: number
 
 -- automatic cycle (client side, only runs once StartCycle is called). 0 = off, ClockTime stays as you set it.
-const DAY_LENGTH_SECONDS = 600 :: number
+const DAY_LENGTH_SECONDS = 1 :: number
 const START_CLOCK_TIME = 14 :: number
 
 -- sun elevation (degrees) at which it counts as full night / full day, twilight is the blend between
@@ -122,7 +122,8 @@ local function refresh()
 	const Sun = Lighting:GetSunDirection()
 	if ENABLED then
 		const Elevation = math.deg(math.asin(math.clamp(Sun.Y, -1, 1)))
-		Factor = 1 - smooth((Elevation - FULL_NIGHT_SUN_ELEVATION) / (FULL_DAY_SUN_ELEVATION - FULL_NIGHT_SUN_ELEVATION))
+		Factor = 1
+			- smooth((Elevation - FULL_NIGHT_SUN_ELEVATION) / (FULL_DAY_SUN_ELEVATION - FULL_NIGHT_SUN_ELEVATION))
 	else
 		Factor = 0
 	end

@@ -35,13 +35,17 @@
       },
       "StarterCharacterScripts": {
         "Character": {
-          "$path": "src/character"
+          "$path": {
+            "optional": "src/character"
+          }
         }
       }
     },
     "StarterGui": {
       "GuiScripts": {
-        "$path": "src/gui"
+        "$path": {
+          "optional": "src/gui"
+        }
       }
     },
     "Workspace": {

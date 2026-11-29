@@ -1,21 +1,20 @@
 --!strict
---[[
-	Simple BVH (Bounding Volume Hierarchy) for raycasting against triangles.
+--!native
+--!optimize 2
 
-	Pieces:
-	  1. Triangle   : three points (plus a centroid used for splitting)
-	  2. Node       : a box (min/max corners) + either two children or a few triangles
-	  3. build()    : recursively splits triangles into two groups, boxes each group
-	  4. raycast()  : walks the tree, skipping boxes the ray misses
+-- Services --
+const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
-	Ray formula:  point = origin + direction * t
-]]
+-- Libraries --
+const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+const BvhConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("BvhConfigs"))
+const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
+const TriangleBvhHelper = require(script:WaitForChild("TriangleBvhHelper"))
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local BvhConfigs = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("BvhConfigs"))
-
-local BVH = {}
+-- Configs --
+const DEFAULT_MAX_DISTANCE = BvhConfigs.DefaultMaxDistance :: number
+const TRI_STRIDE = TriangleBvhHelper.TriStride :: number
+const HIT_RING_SIZE = 4 :: number
 
 export type Triangle = {
 	a: Vector3,
@@ -27,9 +26,10 @@ export type Triangle = {
 export type Node = {
 	min: Vector3,
 	max: Vector3,
-	left: Node?,
-	right: Node?,
-	tris: { Triangle }?, -- only set on leaf nodes
+	Nodes: buffer,
+	Triangles: buffer,
+	NodeCount: number,
+	TriCount: number,
 }
 
 export type Hit = {
@@ -39,222 +39,185 @@ export type Hit = {
 	triangle: Triangle,
 }
 
-local MAX_TRIS_PER_LEAF = BvhConfigs.MaxTrisPerLeaf
-local EPSILON = BvhConfigs.Epsilon
-local DEFAULT_MAX_DISTANCE = BvhConfigs.DefaultMaxDistance
+-- Variables --
+local NextHitRingSlot = 0 :: number
 
-----------------------------------------------------------------------
--- Triangles
-----------------------------------------------------------------------
-
-function BVH.NewTriangle(A: Vector3, B: Vector3, C: Vector3): Triangle
-	return { a = A, b = B, c = C, centroid = (A + B + C) * 0.33 }
-end
-
-----------------------------------------------------------------------
--- Building
-----------------------------------------------------------------------
-
--- Smallest box that contains every triangle in the list
-local function BoundsOf(Tris: { Triangle }): (Vector3, Vector3)
-	local Mn = Vector3.new(math.huge, math.huge, math.huge)
-	local Mx = Vector3.new(-math.huge, -math.huge, -math.huge)
-	for _, Tri in Tris do
-		Mn = Mn:Min(Tri.a):Min(Tri.b):Min(Tri.c)
-		Mx = Mx:Max(Tri.a):Max(Tri.b):Max(Tri.c)
-	end
-	return Mn, Mx
-end
-
-local function AxisValue(V: Vector3, Axis: string): number
-	return (V :: any)[Axis]
-end
-
-local function Build(Tris: { Triangle }): Node
-	local Mn, Mx = BoundsOf(Tris)
-
-	-- Few triangles left: stop splitting, make a leaf
-	if #Tris <= MAX_TRIS_PER_LEAF then
-		return { min = Mn, max = Mx, tris = Tris }
-	end
-
-	-- Pick the longest side of the box to split along
-	local Size = Mx - Mn
-	local Axis = "X"
-	if Size.Y > Size.X and Size.Y >= Size.Z then
-		Axis = "Y"
-	elseif Size.Z > Size.X and Size.Z > Size.Y then
-		Axis = "Z"
-	end
-
-	-- Sort by centroid along that axis, then cut the list in half
-	table.sort(Tris, function(P, Q)
-		return AxisValue(P.centroid, Axis) < AxisValue(Q.centroid, Axis)
-	end)
-
-	local Mid = #Tris // 2
-	local LeftTris = table.move(Tris, 1, Mid, 1, {})
-	local RightTris = table.move(Tris, Mid + 1, #Tris, 1, {})
-
-	return {
-		min = Mn,
-		max = Mx,
-		left = Build(LeftTris),
-		right = Build(RightTris),
+-- Tables --
+const HitRing = table.create(HIT_RING_SIZE) :: { Hit }
+for RingIdx = 1, HIT_RING_SIZE do
+	HitRing[RingIdx] = {
+		t = 0,
+		position = Vector3.zero,
+		normal = Vector3.yAxis,
+		triangle = {
+			a = Vector3.zero,
+			b = Vector3.zero,
+			c = Vector3.zero,
+			centroid = Vector3.zero,
+		},
 	}
 end
 
+local BVH = {}
+
+-- Functions --
+
+-- ============================================================================
+-- 1. TRIANGLE CONSTRUCTION & FLAT-BUFFER TREE BUILDERS
+-- ============================================================================
+
+--[=[
+	Creates a `Triangle` descriptor compatible with `BVH.Build`.
+
+	@param A Vector3 -- First vertex.
+	@param B Vector3 -- Second vertex.
+	@param C Vector3 -- Third vertex.
+	@return Triangle -- Triangle table descriptor.
+]=]
+function BVH.NewTriangle(A: Vector3, B: Vector3, C: Vector3): Triangle
+	return {
+		a = A,
+		b = B,
+		c = C,
+		centroid = (A + B + C) * (1 / 3),
+	}
+end
+
+--[=[
+	Builds a flat-buffer `Node` tree (`Nodes: buffer`, `Triangles: buffer`) from a `{ Triangle }` array.
+
+	@param Tris { Triangle } -- Non-empty list of world-space triangles.
+	@return Node -- Flat-buffer BVH root descriptor.
+]=]
 function BVH.Build(Tris: { Triangle }): Node
-	assert(#Tris > 0, "BVH.build needs at least one triangle")
-	return Build(table.clone(Tris)) -- clone so the caller's list isn't reordered
-end
+	const TriCount = #Tris
+	assert(TriCount > 0, "BVH.Build needs at least one triangle")
 
-----------------------------------------------------------------------
--- Intersection tests
-----------------------------------------------------------------------
-
--- Ray vs box (slab method). Returns the entry distance, or nil on a miss.
--- invDir = 1 / direction (computed once per ray, reused for every box).
-local function rayBox(origin: Vector3, invDir: Vector3, mn: Vector3, mx: Vector3): number?
-	local t1 = (mn.X - origin.X) * invDir.X
-	local t2 = (mx.X - origin.X) * invDir.X
-	local tmin = math.min(t1, t2)
-	local tmax = math.max(t1, t2)
-
-	t1 = (mn.Y - origin.Y) * invDir.Y
-	t2 = (mx.Y - origin.Y) * invDir.Y
-	tmin = math.max(tmin, math.min(t1, t2))
-	tmax = math.min(tmax, math.max(t1, t2))
-
-	t1 = (mn.Z - origin.Z) * invDir.Z
-	t2 = (mx.Z - origin.Z) * invDir.Z
-	tmin = math.max(tmin, math.min(t1, t2))
-	tmax = math.min(tmax, math.max(t1, t2))
-
-	if tmax >= math.max(tmin, 0) then
-		return math.max(tmin, 0)
-	end
-	return nil
-end
-
--- Ray vs triangle (Moller-Trumbore). Returns distance t, or nil on a miss.
-local function rayTriangle(origin: Vector3, dir: Vector3, tri: Triangle): number?
-	local edge1 = tri.b - tri.a
-	local edge2 = tri.c - tri.a
-
-	local p = dir:Cross(edge2)
-	local det = edge1:Dot(p)
-	if math.abs(det) < EPSILON then
-		return nil -- ray is parallel to the triangle
+	TriangleBvhHelper.EnsureScratchCapacity(TriCount)
+	for Index = 1, TriCount do
+		const Tri = Tris[Index]
+		const A, B, C = Tri.a, Tri.b, Tri.c
+		TriangleBvhHelper.WriteScratchTriangle(
+			Index - 1,
+			A.X, A.Y, A.Z,
+			B.X, B.Y, B.Z,
+			C.X, C.Y, C.Z
+		)
 	end
 
-	local invDet = 1 / det
-	local s = origin - tri.a
+	const NodesBuf: buffer, TrisBuf: buffer, NodeCount: number, RootMin: Vector3, RootMax: Vector3 =
+		TriangleBvhHelper.BuildFlatBuffers(TriCount)
 
-	local u = s:Dot(p) * invDet
-	if u < 0 or u > 1 then
+	return {
+		min = RootMin,
+		max = RootMax,
+		Nodes = NodesBuf,
+		Triangles = TrisBuf,
+		NodeCount = NodeCount,
+		TriCount = TriCount,
+	}
+end
+
+--[=[
+	Builds a flat-buffer `Node` tree directly from ECS component buffers with zero intermediate `Triangle` table allocations.
+
+	@param Storage EcsTypes.EcsStorageTable -- Source ECS storage.
+	@param EntityCount number? -- Optional high-water entity count override.
+	@return Node? -- Flat-buffer BVH root, or `nil` when no renderable geometry exists.
+]=]
+function BVH.BuildFromStorage(Storage: EcsTypes.EcsStorageTable, EntityCount: number?): Node?
+	const ResolvedCount = EntityCount or (Storage.EntityCount or (buffer.len(Storage.Settings) // 4))
+	const TriCount = TriangleBvhHelper.StageFromEcsStorage(Storage, ResolvedCount)
+	if TriCount <= 0 then
 		return nil
 	end
 
-	local q = s:Cross(edge1)
-	local v = dir:Dot(q) * invDet
-	if v < 0 or u + v > 1 then
-		return nil
-	end
+	const NodesBuf: buffer, TrisBuf: buffer, NodeCount: number, RootMin: Vector3, RootMax: Vector3 =
+		TriangleBvhHelper.BuildFlatBuffers(TriCount)
 
-	local t = edge2:Dot(q) * invDet
-	if t > EPSILON then
-		return t
-	end
-	return nil
+	return {
+		min = RootMin,
+		max = RootMax,
+		Nodes = NodesBuf,
+		Triangles = TrisBuf,
+		NodeCount = NodeCount,
+		TriCount = TriCount,
+	}
 end
 
-----------------------------------------------------------------------
--- Traversal
-----------------------------------------------------------------------
+-- ============================================================================
+-- 2. ZERO-ALLOCATION FLAT-BUFFER RAYCAST
+-- ============================================================================
 
-type Best = { t: number, triangle: Triangle? }
+--[=[
+	Intersects a ray against the flat-buffer triangle BVH using an iterative buffer stack and pre-allocated hit ring.
 
-local function traverse(node: Node, origin: Vector3, dir: Vector3, invDir: Vector3, best: Best)
-	-- Leaf: do the real (expensive) triangle tests
-	if node.tris then
-		for _, tri in node.tris do
-			local t = rayTriangle(origin, dir, tri)
-			if t and t < best.t then
-				best.t = t
-				best.triangle = tri
-			end
-		end
-		return
-	end
-
-	-- Inner node: test both child boxes
-	local left = node.left :: Node
-	local right = node.right :: Node
-	local tLeft = rayBox(origin, invDir, left.min, left.max)
-	local tRight = rayBox(origin, invDir, right.min, right.max)
-
-	-- Visit the nearer box first, so we find a close hit early
-	-- and can skip more of the farther one
-	local nearNode, farNode, nearT, farT = left, right, tLeft, tRight
-	if tLeft == nil or (tRight ~= nil and tRight < tLeft) then
-		nearNode, farNode, nearT, farT = right, left, tRight, tLeft
-	end
-
-	if nearT and nearT < best.t then
-		traverse(nearNode, origin, dir, invDir, best)
-	end
-	-- Re-check best.t: the near side may have found a hit closer than the far box
-	if farT and farT < best.t then
-		traverse(farNode, origin, dir, invDir, best)
-	end
-end
-
-local function safeInverse(value: number): number
-	if math.abs(value) < 1e-12 then
-		return if value < 0 then -1e12 else 1e12
-	end
-	return 1 / value
-end
-
-function BVH.raycast(root: Node, origin: Vector3, direction: Vector3, maxDistance: number?): (Hit?, number?)
-	local dir = direction.Unit -- normalized, so t is a real distance
-	local invDir = Vector3.new(safeInverse(dir.X), safeInverse(dir.Y), safeInverse(dir.Z))
-
-	local best: Best = { t = maxDistance or DEFAULT_MAX_DISTANCE, triangle = nil }
-	traverse(root, origin, dir, invDir, best)
-
-	local tri = best.triangle
-	if not tri then
+	@param Root Node -- Flat-buffer BVH root from `BVH.Build` or `BVH.BuildFromStorage`.
+	@param Origin Vector3 -- World-space ray origin.
+	@param Direction Vector3 -- Ray direction vector.
+	@param MaxDistance number? -- Maximum hit distance (defaults to `BvhConfigs.DefaultMaxDistance`).
+	@return (Hit?, number?) -- `(HitRecord, Distance)` or `(nil, nil)` on miss.
+]=]
+function BVH.raycast(Root: Node, Origin: Vector3, Direction: Vector3, MaxDistance: number?): (Hit?, number?)
+	const Mag = Direction.Magnitude
+	if Mag <= 1e-9 or Root.TriCount <= 0 then
 		return nil, nil
 	end
 
-	local normal = (tri.b - tri.a):Cross(tri.c - tri.a).Unit
-	return {
-		t = best.t,
-		position = origin + dir * best.t,
-		normal = normal,
-		triangle = tri,
-	},
-		best.t
+	const InvMag = 1 / Mag
+	const Dx, Dy, Dz = Direction.X * InvMag, Direction.Y * InvMag, Direction.Z * InvMag
+	const Limit = MaxDistance or DEFAULT_MAX_DISTANCE
+	if Limit ~= Limit or Limit <= 0 then
+		return nil, nil
+	end
+
+	const BestT: number, BestTriIdx: number = TriangleBvhHelper.RaycastBuffers(
+		Root.Nodes,
+		Root.Triangles,
+		Origin.X, Origin.Y, Origin.Z,
+		Dx, Dy, Dz,
+		Limit
+	)
+	if BestTriIdx < 0 then
+		return nil, nil
+	end
+
+	NextHitRingSlot = (NextHitRingSlot % HIT_RING_SIZE) + 1
+	const OutHit = HitRing[NextHitRingSlot]
+	const OutTri = OutHit.triangle
+	const TrisBuf = Root.Triangles
+	const TOff = BestTriIdx * TRI_STRIDE
+
+	const Ax = buffer.readf32(TrisBuf, TOff)
+	const Ay = buffer.readf32(TrisBuf, TOff + 4)
+	const Az = buffer.readf32(TrisBuf, TOff + 8)
+	const Bx = Ax + buffer.readf32(TrisBuf, TOff + 12)
+	const By = Ay + buffer.readf32(TrisBuf, TOff + 16)
+	const Bz = Az + buffer.readf32(TrisBuf, TOff + 20)
+	const Cx = Ax + buffer.readf32(TrisBuf, TOff + 24)
+	const Cy = Ay + buffer.readf32(TrisBuf, TOff + 28)
+	const Cz = Az + buffer.readf32(TrisBuf, TOff + 32)
+	local Nx = buffer.readf32(TrisBuf, TOff + 36)
+	local Ny = buffer.readf32(TrisBuf, TOff + 40)
+	local Nz = buffer.readf32(TrisBuf, TOff + 44)
+	if (Nx * Dx + Ny * Dy + Nz * Dz) > 0 then
+		Nx, Ny, Nz = -Nx, -Ny, -Nz
+	end
+
+	const VertA = Vector3.new(Ax, Ay, Az)
+	const VertB = Vector3.new(Bx, By, Bz)
+	const VertC = Vector3.new(Cx, Cy, Cz)
+	OutTri.a = VertA
+	OutTri.b = VertB
+	OutTri.c = VertC
+	OutTri.centroid = (VertA + VertB + VertC) * (1 / 3)
+
+	OutHit.t = BestT
+	OutHit.position = Vector3.new(Origin.X + Dx * BestT, Origin.Y + Dy * BestT, Origin.Z + Dz * BestT)
+	OutHit.normal = Vector3.new(Nx, Ny, Nz)
+	return OutHit, BestT
 end
 
+BVH.Raycast = BVH.raycast
+
 return BVH
-
---[[
-	USAGE EXAMPLE
-
-	local BVH = require(path.to.BVH)
-
-	local tris = {
-		BVH.newTriangle(Vector3.new(0, 0, 0), Vector3.new(10, 0, 0), Vector3.new(0, 0, 10)),
-		-- ...add as many as you like
-	}
-
-	local root = BVH.build(tris) -- build once
-
-	local hit = BVH.raycast(root, Vector3.new(2, 5, 2), Vector3.new(0, -1, 0), 100)
-	if hit then
-		print("Hit at", hit.position, "distance", hit.t)
-	end
-]]

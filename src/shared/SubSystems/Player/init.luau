@@ -5,7 +5,8 @@ local replicatedstorage = game:GetService("ReplicatedStorage")
 local systems = replicatedstorage:WaitForChild("Shared"):WaitForChild("Systems")
 local bvh = require(systems:WaitForChild("Bvh"))
 local hashgrid = require(systems:WaitForChild("HashGrid"))
-local movementapplier = require(script.MovementApplier)
+local movementapplier =
+	require(script:WaitForChild("Physics"):WaitForChild("Controller"):WaitForChild("MovementApplier"))
 local collision = require(script.Collision)
 
 local move_speed = 16
@@ -32,10 +33,13 @@ local player = {}
 player.__index = player
 player.Data = singletondata
 
-export type Player = typeof(setmetatable({} :: {
-	Enabled: boolean,
-	Data: PlayerData,
-}, player))
+export type Player = typeof(setmetatable(
+	{} :: {
+		Enabled: boolean,
+		Data: PlayerData,
+	},
+	player
+))
 
 function player.new(): Player
 	return setmetatable({

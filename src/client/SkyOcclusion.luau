@@ -1,15 +1,15 @@
 --!strict
+--!native
+--!optimize 2
 
--- SkyOcclusion
--- answers one question: "can the camera actually see this spot in the sky?"
--- Sun.Step feeds it the renderer once per frame (it already runs every frame), and then
--- Sun and NightSky just ask it about their own directions.
--- ModuleScript, goes in the same folder as Sun (StarterPlayerScripts.Client)
+--[=[
+	@class SkyOcclusion
+	Sun-disc raycast occlusion against `EntityBvh` with adaptive sample count
+	(`1`, `5`, or `9` rays) controlled by `AtmosphereShadowRep`.
+]=]
 
--- Services --
-const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Libraries --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const EntityBvh = require(
@@ -20,20 +20,16 @@ const CameraStore = require(
 	SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore")
 )
 
--- Configs --
 const NEAR_CLIP = RenderConfig.RenderNearClip :: number
 const FAR_CLIP = RenderConfig.RenderFarClip :: number
 
 export type Storage = EcsTypes.EcsStorageTable
 
--- the only bits of the renderer we read, a full RenderObject fits
 export type RendererLike = {
 	CullBvh: EntityBvh.EntityBvh?,
 	CurrentFrame: number,
 }
 
--- 9 sample spots over a disc: the centre, 4 at half radius, 4 at 90% (turned 45 degrees).
--- these are unit offsets, they get scaled by the size of whatever we're checking.
 const Offsets: { { X: number, Y: number } } = {}
 local function addOffset(Radius: number, Angle: number)
 	table.insert(Offsets, { X = Radius * math.cos(Angle), Y = Radius * math.sin(Angle) })
@@ -46,21 +42,22 @@ for I = 0, 3 do
 	addOffset(0.9, I * math.pi / 2 + math.pi / 4)
 end
 
--- Variables --
+local ActiveSampleCount = #Offsets :: number
 local CurrentTree: EntityBvh.EntityBvh? = nil
 local CurrentStorage: Storage? = nil
-local LastRendererFrame = -1
-local OwnTree: EntityBvh.EntityBvh? = nil -- only used when the renderer has no tree of its own
+local LastRendererFrame = -1 :: number
+local OwnTree: EntityBvh.EntityBvh? = nil
 
 local SkyOcclusion = {}
 
--- Functions --
+function SkyOcclusion.SetSampleCount(Count: number)
+	ActiveSampleCount = math.clamp(math.floor(Count), 1, #Offsets)
+end
 
---[=[
-	Call once per frame AFTER Renderer:DrawFrame so the tree matches what's on screen.
-	The renderer refits its tree every DrawFrame, so moving stuff is already covered.
-	If it skipped a frame (the last one was still running) we refit it ourselves.
-]=]
+function SkyOcclusion.GetSampleCount(): number
+	return ActiveSampleCount
+end
+
 function SkyOcclusion.Update(RendererInstance: RendererLike, Storage: Storage, EntityCount: number)
 	CurrentStorage = Storage
 
@@ -77,7 +74,6 @@ function SkyOcclusion.Update(RendererInstance: RendererLike, Storage: Storage, E
 		return
 	end
 
-	-- culling is off or nothing was in the scene yet, keep our own tree
 	local Own = OwnTree
 	if Own == nil then
 		Own = EntityBvh.new(math.max(EntityCount, 16))
@@ -87,16 +83,10 @@ function SkyOcclusion.Update(RendererInstance: RendererLike, Storage: Storage, E
 	CurrentTree = Own
 end
 
---[=[
-	0 to 1, how much of a disc in the sky the camera can see.
-	Direction points at the middle of the disc, AngularRadius is in radians.
-	1 = nothing in the way, 0 = completely covered.
-]=]
 function SkyOcclusion.GetClearFraction(Direction: Vector3, AngularRadius: number): number
 	const Tree = CurrentTree
 	const Storage = CurrentStorage
 	if Tree == nil or Storage == nil then
-		-- nothing to test against yet, so don't hide anything
 		return 1
 	end
 
@@ -106,20 +96,19 @@ function SkyOcclusion.GetClearFraction(Direction: Vector3, AngularRadius: number
 	const AxisB = vector.cross(Dir, AxisA)
 	const Spread = math.tan(AngularRadius)
 
-	-- the rays have to start where the renderer's camera really is. workspace.CurrentCamera can't
-	-- be used for this: CameraService only copies the rotation onto it and parks it at a fixed
-	-- spot, so rays from there would start in the wrong place and never hit anything.
 	const CamPos = CameraStore.GetCameraTable().CameraCFrame.Position
 	const Origin = vector.create(CamPos.X, CamPos.Y, CamPos.Z)
 
-	local Clear = 0
-	for _, Offset in Offsets do
+	const Samples = math.clamp(ActiveSampleCount, 1, #Offsets) :: number
+	local Clear = 0 :: number
+	for I = 1, Samples do
+		const Offset = Offsets[I]
 		const Sample = vector.normalize(Dir + AxisA * (Spread * Offset.X) + AxisB * (Spread * Offset.Y))
 		if EntityBvh.Raycast(Tree, Storage, Origin, Sample, FAR_CLIP, NEAR_CLIP) == nil then
 			Clear += 1
 		end
 	end
-	return Clear / #Offsets
+	return Clear / Samples
 end
 
 return SkyOcclusion

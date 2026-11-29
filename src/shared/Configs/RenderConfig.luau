@@ -4,196 +4,152 @@
 
 --[=[
 	@class RenderConfig
-	Tunable configuration parameters for the software rasterizer, viewport display,
-	buffer capacities, parallel worker heuristics, tile/span rasterization, textures,
-	procedural shape tessellation, lighting, frustum culling, observer sync, and scene cleaning.
+	Centralized configuration constants for the software tile rasterizer,
+	parallel Actor partitioning, frustum culling, virtual subdivision, and
+	parallel billboard sprite rendering.
 ]=]
 
--- Tables --
 local RenderConfig = {}
 
--- Display & Viewport Settings --
-
+--[=[ Base internal render target width ceiling in pixels. ]=]
 RenderConfig.RenderWidth = 1000 :: number
--- Horizontal pixel ceiling resolution of the renderer's EditableImage and frame buffers.
-
+--[=[ Base internal render target height ceiling in pixels. ]=]
 RenderConfig.RenderHeight = 1000 :: number
--- Vertical pixel ceiling resolution of the renderer's EditableImage and frame buffers.
-
+--[=[ Total base pixel count at full internal resolution. ]=]
 RenderConfig.RenderTotalPixels = RenderConfig.RenderWidth * RenderConfig.RenderHeight :: number
--- Total pixel count of the renderer canvas ceiling (RenderWidth * RenderHeight).
 
+--[=[ Name of the PlayerGui ScreenGui hosting the viewport. ]=]
 RenderConfig.RendererScreenGuiName = "RendererScreenGui" :: string
--- Name assigned to the self-created ScreenGui instantiated by Renderer.
-
+--[=[ Name of the ImageLabel displaying the EditableImage. ]=]
 RenderConfig.RendererImageLabelName = "ViewportLabel" :: string
--- Name assigned to the full-screen ImageLabel created inside Renderer's ScreenGui.
 
+--[=[ Minimum pixel delta required before upscaling internal resolution. ]=]
+RenderConfig.UpscaleHysteresisPixels = 8 :: number
+--[=[ Watchdog timeout (seconds) before resetting an in-flight worker frame. ]=]
 RenderConfig.FrameInFlightTimeout = 0.25 :: number
--- Maximum duration in seconds to wait for an in-flight parallel worker frame before resetting recovery.
 
--- Worker Pool, Staging & Buffer Capacities --
-
+--[=[ Number of parallel Actor workers spawned on the client. ]=]
 RenderConfig.ActorCount = 6 :: number
--- Number of parallel worker Actors spawned to stage geometry and rasterize tile bands.
-
+--[=[ Maximum supported worker slot count for static array pools. ]=]
 RenderConfig.MaxWorkerSlots = 16 :: number
--- Preallocated worker slot table capacity for stage chunk counts and dual-stream scatter offsets.
-
+--[=[ Multiplier sizing staged triangle buffers relative to total pixels. ]=]
 RenderConfig.WorkerBufferMultiplier = 4 :: number
--- Per-pixel byte multiplier used to size staged triangle command buffers.
 
+--[=[ Byte stride of a staged textured triangle record. ]=]
 RenderConfig.RenderBufferLayoutSize = 64 :: number
--- Byte stride of a serialized textured triangle (three 16B vertices, 4B RGBA color, 4B TextureId, 8B padding).
-
+--[=[ Byte stride of a staged untextured triangle record. ]=]
 RenderConfig.UntexturedBufferLayoutSize = 32 :: number
--- Byte stride of a serialized untextured triangle (three 8B X/Y/InvZ vertices, 4B RGBA color, 4B padding).
-
+--[=[ Minimum staged triangle capacity on the main controller. ]=]
 RenderConfig.MinRenderStagedCapacity = 64 :: number
--- Minimum triangle capacity floor for controller-side staging buffers.
-
+--[=[ Minimum staged triangle capacity per parallel worker Actor. ]=]
 RenderConfig.MinWorkerStagedTriangles = 1024 :: number
--- Minimum triangle capacity floor for each parallel worker Actor's staging buffers.
 
 RenderConfig.StagedTriangleCapacity = math.max(
 	RenderConfig.MinRenderStagedCapacity,
 	(RenderConfig.RenderTotalPixels * RenderConfig.WorkerBufferMultiplier) // RenderConfig.RenderBufferLayoutSize
 ) :: number
--- Derived controller-side triangle capacity per stream (untextured and textured).
 
 RenderConfig.WorkerStagedTriangleCapacity = math.max(
 	RenderConfig.MinWorkerStagedTriangles,
 	(RenderConfig.RenderTotalPixels * RenderConfig.WorkerBufferMultiplier) // RenderConfig.RenderBufferLayoutSize
 ) :: number
--- Derived per-worker Actor triangle capacity per stream (untextured and textured).
 
+--[=[ Maximum vertices produced by Sutherland-Hodgman 6-plane guard-band clipping. ]=]
 RenderConfig.MaxClipPolygonVertices = 12 :: number
--- Maximum polygon vertex count buffered during 6-plane Sutherland-Hodgman frustum clipping.
-
+--[=[ Scratch buffer byte size for polygon clipping (12 * 24 bytes). ]=]
 RenderConfig.ClipScratchBufferBytes = RenderConfig.MaxClipPolygonVertices * 24 :: number
--- Byte capacity of each 24-byte-stride polygon clipping scratch buffer (ProjectedVertices, ClipBufferA, ClipBufferB).
-
+--[=[ Minimum vertex scratch capacity across procedural shape meshes. ]=]
 RenderConfig.MaxShapeVertices = 64 :: number
--- Minimum vertex scratch capacity for built-in procedural shape meshes in VerticeFile.
 
--- 2D Tile Rasterizer & Span Perspective Settings --
-
+--[=[ Tile edge dimension in pixels for L1-resident tile rasterization. ]=]
 RenderConfig.RasterTileSize = 32 :: number
--- Square 2D tile dimension in pixels for L1-cache-resident tile binning and conservative Hi-Z rejection.
-
+--[=[ Maximum linked-list bin entries per worker band pass. ]=]
 RenderConfig.MaxTileBinEntries = 262144 :: number
--- Capacity of the per-worker flat tile-bin linked-list buffers (BinTriRef and BinNext).
+--[=[ Perspective-correct UV subdivision span length (pixels) on gentle slopes. ]=]
+RenderConfig.SpanFarSubdivisionPixels = 24 :: number
+--[=[ Perspective-correct UV subdivision span length (pixels) on steep slopes. ]=]
+RenderConfig.SpanNearSubdivisionPixels = 12 :: number
+--[=[ Relative InvZ slope threshold switching between far and near span chunks. ]=]
+RenderConfig.SpanPerspectiveSlopeThreshold = 0.22 :: number
 
-RenderConfig.SpanFarSubdivisionPixels = 16 :: number
--- Coarse affine sub-span length in pixels for perspective-correct textured scanlines with shallow 1/Z slope.
-
-RenderConfig.SpanNearSubdivisionPixels = 8 :: number
--- Fine affine sub-span length in pixels for perspective-correct textured scanlines with steep 1/Z slope.
-
-RenderConfig.SpanPerspectiveSlopeThreshold = 0.15 :: number
--- Relative 1/Z delta threshold across SpanFarSubdivisionPixels that switches to SpanNearSubdivisionPixels.
-
--- Worker Band Partitioning & Load-Balancing Heuristics --
-
+--[=[ Minimum entity count before weighted 3-worker stage split activates. ]=]
 RenderConfig.StageWeightedMinEntities = 9 :: number
--- Minimum visible entity count before Pass-1 staging applies front-weighted 3-worker chunk splitting.
-
+--[=[ Share assigned to worker 1 in 3-worker stage partitioning. ]=]
 RenderConfig.StageFirstWorkerShare = 0.30 :: number
--- Fraction of front-most sorted entities assigned to Worker 1 during 3-worker Pass-1 staging.
-
-RenderConfig.ParallelStageEntityThreshold = 2000 :: number
--- Minimum visible entity count before Pass-1 geometry staging fans out across worker Actors (below this, Controller stages in a single pass with zero cross-VM Pass-1 copies).
+--[=[ Visible entity threshold above which geometry staging fans out across Actors. ]=]
+RenderConfig.ParallelStageEntityThreshold = 750 :: number
 
 RenderConfig.UntexturedRowSpanWeight = 1 :: number
--- Multiplier applied to triangle HalfSpan when estimating per-row untextured rasterization cost.
-
-RenderConfig.UntexturedRowBaseCost = 28 :: number
--- Fixed per-row scanline setup cost added when estimating untextured triangle row work.
-
-RenderConfig.TexturedRowSpanWeight = 2 :: number
--- Multiplier applied to triangle HalfSpan when estimating per-row textured rasterization cost.
-
-RenderConfig.TexturedRowBaseCost = 20 :: number
--- Fixed per-row scanline setup cost added when estimating textured triangle row work.
-
+RenderConfig.UntexturedRowBaseCost = 22 :: number
+RenderConfig.TexturedRowSpanWeight = 2.6 :: number
+RenderConfig.TexturedRowBaseCost = 28 :: number
 RenderConfig.EmptyRowWorkDivisor = 8 :: number
--- Height multiplier (Height * EmptyRowWorkDivisor) dividing TotalTriWork to weight empty/sky rows.
 
-RenderConfig.AdaptiveBandGain = 0.15 :: number
--- Per-frame proportional feedback gain adjusting worker band weights from measured raster CPU times.
-
-RenderConfig.AdaptiveBandErrorClamp = 0.5 :: number
--- Maximum normalized per-frame worker timing error magnitude fed into adaptive band weighting.
-
+RenderConfig.AdaptiveBandGain = 0.05 :: number
+RenderConfig.AdaptiveBandErrorClamp = 0.30 :: number
 RenderConfig.AdaptiveBandMinWeight = 0.05 :: number
--- Minimum normalized scanline work share clamped per parallel worker.
-
 RenderConfig.AdaptiveBandMaxWeight = 0.40 :: number
--- Maximum normalized scanline work share clamped per parallel worker.
 
--- Texture Cache, Tiling & Registry Settings --
-
+--[=[ Resampled square texture dimension in texels. ]=]
 RenderConfig.TextureSize = 64 :: number
--- Power-of-two width and height in texels for cached RGBA texture buffers.
-
+--[=[ World studs per texture tile repeat (0 disables world-space tiling). ]=]
 RenderConfig.TextureStudsPerTile = 0 :: number
--- World-space studs covered by one texture repeat on part faces (set <= 0 to stretch 1x1 across each face).
-
+--[=[ Maximum texture repeats along any single part axis. ]=]
 RenderConfig.MaxTextureTileRepeat = 8 :: number
--- Maximum UV tile repeat count clamped per face axis when TextureStudsPerTile > 0.
-
+--[=[ Maximum 8-bit texture registry identifier (1..255). ]=]
 RenderConfig.MaxTextureRegistryId = 255 :: number
--- Maximum valid numeric TextureId accepted by TextureTable (matches 8-bit ECS TextureId encoding).
-
+--[=[ Number of Clock-LRU pre-shaded texture slots per VM. ]=]
 RenderConfig.ShadedTextureCacheSlots = 16 :: number
--- Number of slots in each worker's L1 ring cache of pre-lit RGBA texture buffers.
-
+--[=[ Byte capacity per pre-shaded texture cache slot. ]=]
 RenderConfig.ShadedTextureSlotBytes = RenderConfig.TextureSize * RenderConfig.TextureSize * 4 :: number
--- Preallocated byte capacity for each slot in the pre-shaded texture ring cache.
-
+--[=[ Redundant Actor broadcast frames when EditableImage or textures change. ]=]
 RenderConfig.TextureSyncBroadcastFrames = 3 :: number
--- Number of consecutive frames Renderer broadcasts updated texture tables to worker Actors.
 
--- Procedural Shape Mesh Tessellation --
+--[=[ Byte stride of a staged billboard sprite quad record. ]=]
+RenderConfig.SpriteQuadStride = 48 :: number
+--[=[ Initial capacity for staged billboard sprites per frame. ]=]
+RenderConfig.MaxVisibleSprites = 256 :: number
 
 RenderConfig.SphereLatitudeRings = 6 :: number
--- Latitude ring count used by VerticeFile when building unit Sphere meshes (>= 2).
-
 RenderConfig.SphereLongitudeSegments = 10 :: number
--- Longitude segment count used by VerticeFile when building unit Sphere meshes (>= 3).
-
 RenderConfig.CylinderSegments = 12 :: number
--- Radial segment count used by VerticeFile when building unit Cylinder meshes (>= 3).
-
--- Lighting, Clear Color & Triangle Area Culling --
 
 RenderConfig.ClearColorR = 15 :: number
--- Red channel (0-255) of the background clear color filled into the pixel buffer each frame.
-
 RenderConfig.ClearColorG = 15 :: number
--- Green channel (0-255) of the background clear color filled into the pixel buffer each frame.
-
 RenderConfig.ClearColorB = 20 :: number
--- Blue channel (0-255) of the background clear color filled into the pixel buffer each frame.
 
 RenderConfig.SunDirection = Vector3.new(-0.4, 0.85, -0.35).Unit :: Vector3
--- Normalized world-space directional light vector used to compute per-face Lambertian illumination.
-
 RenderConfig.AmbientLight = 0.3 :: number
--- Minimum ambient illumination factor (0-1) applied to all rendered part faces.
-
 RenderConfig.MinTriangleArea = 0.5 :: number
--- Minimum screen-space signed double-area (>= 0.5 keeps 1px triangles while culling degenerate slivers).
-
--- Clipping --
 
 RenderConfig.RenderNearClip = 0.4 :: number
--- Near clipping plane distance in studs for camera-space part rejection and polygon clipping.
-
 RenderConfig.RenderFarClip = 200 :: number
--- Far clipping plane distance in studs for camera-space part rejection and polygon clipping.
-
 RenderConfig.GuardBandScale = 1.25 :: number
--- Screen-space frustum guardband multiplier enabling fast-path projection without edge pop-in.
+
+--[=[ ViewCulling, dominant occluder, observer sync, and virtual subdivision tunables. ]=]
+RenderConfig.UseBvhCulling = true :: boolean
+RenderConfig.CullingReferenceFOV = 70 :: number
+RenderConfig.CullingPaddingAmount = 1.03 :: number
+RenderConfig.CullingBaseTanY = 0.7002 :: number
+RenderConfig.CullingBaseBackPadding = 3.5 :: number
+RenderConfig.CullingRadiusPaddingFactor = 0.35 :: number
+RenderConfig.CullingNearClip = 0.4 :: number
+RenderConfig.CullingFarClip = 200 :: number
+RenderConfig.OccluderInscribedRadiusFactor = 0.32 :: number
+RenderConfig.OccluderMinProjectedRadius = 0.26 :: number
+
+RenderConfig.ObserverHeartbeatInterval = 0.5 :: number
+RenderConfig.ObserverMinPositionDeltaSq = 0.0025 :: number
+RenderConfig.ObserverMinLookDeltaSq = 1e-5 :: number
+RenderConfig.ObserverMinFovDelta = 0.1 :: number
+
+RenderConfig.CleanerDefaultMeanPartSize = 8 :: number
+RenderConfig.CleanerSortStackDepth = 64 :: number
+RenderConfig.CleanerInsertionSortThreshold = 14 :: number
+RenderConfig.SubdividePlaneTriggerMultiplier = 3.0 :: number
+RenderConfig.SubdividePlaneMaxAxisSplits = 6 :: number
+RenderConfig.SubdivideCubeTriggerMultiplier = 12.0 :: number
+RenderConfig.SubdivideCubeMaxAxisSplits = 2 :: number
+RenderConfig.SubdivideAxisMinMultiplier = 1.5 :: number
 
 return RenderConfig

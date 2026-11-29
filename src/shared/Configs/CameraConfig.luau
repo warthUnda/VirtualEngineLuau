@@ -35,4 +35,14 @@ CameraConfig.CameraPlayerEyeOffset = 2.5 :: number
 CameraConfig.CameraMouseUnlockKey = Enum.KeyCode.LeftAlt :: Enum.KeyCode
 -- Keyboard keybind (UserInputService) that toggles mouse center lock on/off for the active camera view.
 
+CameraConfig.CameraLookSensitivity = 0.0025 :: number
+-- Radians of turn per pixel of mouse movement. Linear, so a slow drag and a fast flick feel the same per pixel.
+-- 0.0025 is roughly the Roblox default feel. Go higher for faster turning.
+
+CameraConfig.CameraStepSmoothing = 18 :: number
+-- How fast the eye height catches up after the player steps up or down a ledge. Higher = snappier, 0 = off.
+
+CameraConfig.CameraStepSmoothingMaxDelta = 2.5 :: number
+-- Height changes bigger than this (teleports, respawns) snap instantly instead of being smoothed.
+
 return CameraConfig

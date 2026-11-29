@@ -18,8 +18,11 @@ HashGridConfigs.VoxelsPerSlice = (HashGridConfigs.VoxelsPerAxis * HashGridConfig
 HashGridConfigs.VoxelsPerBox = (HashGridConfigs.VoxelsPerSlice * HashGridConfigs.VoxelsPerAxis) :: number
 HashGridConfigs.VoxelStride = 4 :: number -- 1 u32 (4 bytes) per voxel slot
 HashGridConfigs.BoxBufferByteSize = (HashGridConfigs.VoxelsPerBox * HashGridConfigs.VoxelStride) :: number
-HashGridConfigs.MaxBoxes = 512 :: number -- max active chunks in flat buffer storage
-HashGridConfigs.HashCapacity = 1024 :: number -- power-of-2 open-addressing slot count (>= 2x MaxBoxes)
+
+-- was 512 / 1024. a big part eats a lot of 16 stud chunks, and chunks past the cap get thrown away
+-- 8192 chunks = about 2 MB of voxel buffer
+HashGridConfigs.MaxBoxes = 8192 :: number -- max active chunks in flat buffer storage
+HashGridConfigs.HashCapacity = 16384 :: number -- power-of-2 open-addressing slot count (>= 2x MaxBoxes)
 
 -- Bitfield Layout (one u32 per voxel) --
 -- bits 0..15  : ECS EntityId (0 = empty, 1..65535 = occupying entity)

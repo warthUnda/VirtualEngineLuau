@@ -109,8 +109,19 @@ Sun.Initialize() -- NEW
 
 local HashGridService = HashGrid.new(EcsStorage.GetStorage())
 
+-- start standing on the spawn pad, not at (0,0,0) which is empty void on this map
+local PLAYER_CENTER_TO_FEET = 3 -- same as FEET_OFFSET in Collision
+local function GetSpawnPosition(): Vector3
+	local Spawn = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
+	if Spawn then
+		local PadTop = Spawn.Position.Y + Spawn.Size.Y * 0.5
+		return Vector3.new(Spawn.Position.X, PadTop + PLAYER_CENTER_TO_FEET + 0.1, Spawn.Position.Z)
+	end
+	return Vector3.new(0, 10, 0)
+end
+
 local PlayerInstance = Player.new()
-PlayerInstance:Initialize()
+PlayerInstance:Initialize(GetSpawnPosition())
 
 -- Combat first, it connects its listener and then asks the server for everyones health
 Combat.Initialize()
@@ -119,17 +130,18 @@ HashGridService:Rebuild(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 
 RunService.RenderStepped:Connect(function(dt: number)
 	EcsStorage.UpdateMovingParts()
-	PlayerInstance:Step(dt)
 	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 	Sun.Step(dt, RendererInstance, EcsStorage.GetStorage(), EcsStorage.GetEntityCount()) -- NEW, after DrawFrame
 
+	-- bvh and grid have to be rebuilt together, collision uses both
 	if BvhDirty then
 		BvhRoot = BuildBvhFromStorage()
+		HashGridService:Rebuild(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 		BvhDirty = false
 	end
 
-	PlayerInstance:Step(dt, BvhRoot)
-	CameraService:Step()
+	PlayerInstance:Step(dt, BvhRoot, HashGridService)
+	CameraService:Step(dt)
 	RendererInstance:DrawFrame(EcsStorage.GetStorage(), EcsStorage.GetEntityCount())
 
 	local CameraCFrame = CameraStore.GetCameraTable().CameraCFrame

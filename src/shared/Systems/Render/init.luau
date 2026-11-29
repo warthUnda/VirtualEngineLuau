@@ -4,9 +4,8 @@
 
 --[=[
 	@class Renderer
-	OOP software rendering service managing isolated pre-allocated staging/partition buffers,
-	2-pass parallel worker Actor pipelines, viewport aspect syncing, self-created GUI
-	viewports, and direct per-band EditableImage upload.
+	The software renderer. Stages triangles, hands them to the worker Actors to rasterize in bands,
+	and uploads the result to an EditableImage on a ScreenGui it makes itself.
 ]=]
 
 -- Services --
@@ -33,6 +32,7 @@ const TextureTable = require(RenderRoot:WaitForChild("Texture"):WaitForChild("Te
 const RenderEntityStageHelper = require(ControllerFolder:WaitForChild("RenderEntityStageHelper"))
 const RenderWorkerGateway = require(ControllerFolder:WaitForChild("RenderWorkerGateway"))
 const WorkerPartitionHelper = require(ControllerFolder:WaitForChild("WorkerPartitionHelper"))
+const Shadows = require(ControllerFolder:WaitForChild("Shadows"))
 
 -- Configs --
 const DEFAULT_WIDTH = RenderConfig.RenderWidth :: number
@@ -103,7 +103,7 @@ export type RenderObject = {
 	StagedTriangleCapacity: number,
 	WarnedNoStorage: boolean,
 	WarnedNoCamera: boolean,
-		CullBvh: EntityBvh.EntityBvh?,
+	CullBvh: EntityBvh.EntityBvh?,
 	WorkerFolder: Folder?,
 	WorkerConnections: { RBXScriptConnection },
 	WorkerActors: { Actor },
@@ -211,6 +211,18 @@ local function areWorkersReady(WorkerActors: { Actor }): boolean
 	return true
 end
 
+-- Tacks the sun shadows onto the end of the untextured triangles we just staged, and gives back the new count.
+-- Needs the BVH (the shadows use its tree for the ground ray) and needs the ORIGINAL storage, not the packed copy.
+-- This only gets called on the paths where the main thread stages everything. If the workers stage
+-- (too many visible entities) there are no shadows, same as before.
+local function addShadows(self: RenderObject, Storage: EcsTypes.EcsStorageTable, VisibleCount: number): number
+	const CullBvh = self.CullBvh
+	if CullBvh ~= nil then
+		Shadows.Stage(CullBvh, Storage, VisibleCount, self.CameraFrame, self.StageScratch, self.StageOutput)
+	end
+	return self.StageOutput.UntexCount
+end
+
 local function uploadSyncClearFrame(self: RenderObject, Width: number, Height: number)
 	const ActiveImg = self.EditableImage
 	if ActiveImg then
@@ -227,21 +239,24 @@ local function uploadSyncClearFrame(self: RenderObject, Width: number, Height: n
 	end
 end
 
+-- StageStorage is what gets staged (the packed copy when the BVH is on), Storage is the real one
 local function rasterizeSynchronously(
 	self: RenderObject,
+	StageStorage: EcsTypes.EcsStorageTable,
 	Storage: EcsTypes.EcsStorageTable,
 	EntityCount: number,
 	Width: number,
 	Height: number
 )
 	buffer.fill(self.RowWorkDiff, 0, 0, (Height + 1) * 4)
-	const UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitiesDual(
-		Storage,
+	local UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitiesDual(
+		StageStorage,
 		self.CameraFrame,
 		self.StageScratch,
 		self.StageOutput,
 		EntityCount
 	)
+	UntexCount = addShadows(self, Storage, EntityCount)
 	self.LastStagedTriangleCount = UntexCount + TexCount
 
 	const FrameBytes = Width * Height * 4 :: number
@@ -396,14 +411,11 @@ local function handleBandReturned(
 end
 
 -- Functions --
--- ============================================================================
--- 1. OOP RENDERER CONSTRUCTOR & PUBLIC METHODS
--- ============================================================================
 
 --[=[
-	Constructs a new OOP Renderer instance with isolated pre-allocated dual-stream and tile-band buffers.
-	@param Options RenderOptions? -- Optional resolution, GUI name, aspect matching, and ECS storage overrides.
-	@return RenderObject -- Newly constructed renderer instance.
+	Makes a new renderer with all its staging and band buffers allocated up front.
+	@param Options RenderOptions? -- resolution, gui name, aspect matching, storage override
+	@return RenderObject
 ]=]
 function Renderer.New(Options: RenderOptions?): RenderObject
 	const Opts: RenderOptions = Options or {}
@@ -499,7 +511,7 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 		StagedTriangleCapacity = StagedCapacity,
 		WarnedNoStorage = false,
 		WarnedNoCamera = false,
-				CullBvh = nil :: EntityBvh.EntityBvh?,
+		CullBvh = nil :: EntityBvh.EntityBvh?,
 		WorkerFolder = nil :: Folder?,
 		WorkerConnections = {} :: { RBXScriptConnection },
 		WorkerActors = {} :: { Actor },
@@ -577,10 +589,10 @@ function Renderer.New(Options: RenderOptions?): RenderObject
 end
 
 --[=[
-	Initializes the display GUI, EditableImage viewport, Actor worker pool, and initial texture sync state.
-	@param self RenderObject -- Renderer instance.
-	@param TargetParent Instance? -- Optional GUI parent (defaults to LocalPlayer.PlayerGui).
-	@param BindWorkers boolean? -- Whether to spawn and bind parallel worker Actors (defaults to true).
+	Sets up the display gui, the EditableImage, the worker Actors and the texture sync.
+	@param self RenderObject
+	@param TargetParent Instance? -- where the gui goes (defaults to LocalPlayer.PlayerGui)
+	@param BindWorkers boolean? -- spawn and bind the worker Actors, defaults to true
 ]=]
 function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers: boolean?)
 	if self.Initialized then
@@ -655,13 +667,13 @@ function Renderer.Init(self: RenderObject, TargetParent: Instance?, BindWorkers:
 end
 
 --[=[
-	Advances one frame of camera caching, texture sync, geometry staging, and parallel tile rasterization.
-	@param self RenderObject -- Renderer instance.
-	@param StorageOverride EcsTypes.EcsStorageTable? -- Optional ECS storage table override.
-	@param EntityCountOverride number? -- Optional high-water entity slot count.
-	@param CameraCFrameOverride CFrame? -- Optional camera CFrame override (defaults to workspace.CurrentCamera).
-	@param CameraFOVOverride number? -- Optional vertical FOV override in degrees.
-	@return boolean -- True if the frame was dispatched or completed synchronously; false if skipped.
+	Runs one frame: camera cache, texture sync, culling, staging and the parallel tile raster.
+	@param self RenderObject
+	@param StorageOverride EcsTypes.EcsStorageTable? -- ecs storage to draw (falls back to the one from New)
+	@param EntityCountOverride number? -- how many entity slots are in use
+	@param CameraCFrameOverride CFrame? -- defaults to the bound camera's cframe
+	@param CameraFOVOverride number? -- vertical fov in degrees
+	@return boolean -- true if the frame went out (or finished synchronously), false if it was skipped
 ]=]
 function Renderer.DrawFrame(
 	self: RenderObject,
@@ -725,15 +737,11 @@ function Renderer.DrawFrame(
 	self.LastStagedTriangleCount = 0
 
 	const MaxSlots = buffer.len(Storage.Settings) // PROPERTIES_STRIDE :: number
-	const EntityCount = if EntityCountOverride ~= nil
-		then math.clamp(EntityCountOverride, 0, MaxSlots)
-		else MaxSlots :: number
-
-	const MaxSlots = buffer.len(Storage.Settings) // PROPERTIES_STRIDE :: number
 	const SceneCount = if EntityCountOverride ~= nil
 		then math.clamp(EntityCountOverride, 0, MaxSlots)
 		else MaxSlots :: number
 
+	-- with the BVH on we only stage what's in front of the camera, from a packed copy of it
 	local StageStorage = Storage
 	local EntityCount = SceneCount
 	if USE_BVH_CULL and SceneCount > 0 then
@@ -754,7 +762,7 @@ function Renderer.DrawFrame(
 
 	const WorkersReady = areWorkersReady(WorkerActors)
 	if not WorkersReady then
-		rasterizeSynchronously(self, StageStorage, EntityCount, Width, Height)
+		rasterizeSynchronously(self, StageStorage, Storage, EntityCount, Width, Height)
 		return true
 	end
 
@@ -776,13 +784,15 @@ function Renderer.DrawFrame(
 	buffer.fill(self.RowWorkDiff, 0, 0, (Height + 1) * 4)
 	if EntityCount <= PARALLEL_STAGE_THRESHOLD then
 		const StageStart = os.clock() :: number
-		const UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitiesDual(
+		local UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitiesDual(
 			StageStorage,
 			self.CameraFrame,
 			self.StageScratch,
 			self.StageOutput,
 			EntityCount
 		)
+		-- shadows go on after the normal staging, and they grow the untextured count
+		UntexCount = addShadows(self, Storage, EntityCount)
 		self.MaxStageCpuTime = os.clock() - StageStart
 		self.LastStagedTriangleCount = UntexCount + TexCount
 		self.ExpectedStageChunks = 1
@@ -836,8 +846,8 @@ function Renderer.DrawFrame(
 end
 
 --[=[
-	Destroys managed GUI, EditableImage, and spawned worker Actors and resets initialization state.
-	@param self RenderObject -- Renderer instance.
+	Tears down the gui, the EditableImage and the worker Actors, and resets the init flag.
+	@param self RenderObject
 ]=]
 function Renderer.Destroy(self: RenderObject)
 	self.Initialized = false

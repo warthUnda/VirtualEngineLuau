@@ -2,8 +2,7 @@
 
 --[=[
 	@class Night
-	Day/night for the software renderer. Put next to RenderConfig
-	(ReplicatedStorage/Shared/Configs/Night.luau).
+	Day/night for the software renderer. Lives next to RenderConfig (Shared/Configs/Night.luau).
 
 	Everything follows Lighting.ClockTime:
 	  * RenderEntityStageHelper gets the light direction + per-channel light colours (WriteLight)
@@ -24,6 +23,14 @@ const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 
 -- Tunables --
 const ENABLED = true :: boolean
+
+-- true = the day light comes from where the sun really is, so shading and shadows move with ClockTime.
+-- false = the old fixed RenderConfig.SunDirection by day
+const FOLLOW_REAL_SUN = true :: boolean
+
+-- the sun lights the world from where it actually is, but never flatter than this (Y of the unit vector).
+-- keeps sunrise/sunset shadows from getting stupidly long
+const SUN_MIN_LIGHT_HEIGHT = 0.15 :: number
 
 -- automatic cycle (client side, only runs once StartCycle is called). 0 = off, ClockTime stays as you set it.
 const DAY_LENGTH_SECONDS = 600 :: number
@@ -104,7 +111,7 @@ local function sampleStops(Stops: { SkyStop }, Degrees: number): Color3
 	return Stops[#Stops].Color
 end
 
--- recomputes everything that depends on the time of day, only when ClockTime actually changed
+-- redoes everything that depends on the time of day, but only when ClockTime actually changed
 local function refresh()
 	const Clock = Lighting.ClockTime
 	if Clock == LastClock then
@@ -112,18 +119,22 @@ local function refresh()
 	end
 	LastClock = Clock
 
+	const Sun = Lighting:GetSunDirection()
 	if ENABLED then
-		const SunY = Lighting:GetSunDirection().Y
-		const Elevation = math.deg(math.asin(math.clamp(SunY, -1, 1)))
+		const Elevation = math.deg(math.asin(math.clamp(Sun.Y, -1, 1)))
 		Factor = 1 - smooth((Elevation - FULL_NIGHT_SUN_ELEVATION) / (FULL_DAY_SUN_ELEVATION - FULL_NIGHT_SUN_ELEVATION))
 	else
 		Factor = 0
 	end
 
-	-- direction: the old fixed sun by day, the real moon at night
+	-- direction: the sun by day (real one, or the old fixed one), the real moon at night
+	local DayLight = RenderConfig.SunDirection :: Vector3
+	if FOLLOW_REAL_SUN then
+		DayLight = Vector3.new(Sun.X, math.max(Sun.Y, SUN_MIN_LIGHT_HEIGHT), Sun.Z).Unit
+	end
 	const Moon = Lighting:GetMoonDirection()
 	const MoonLight = Vector3.new(Moon.X, math.max(Moon.Y, MOON_MIN_LIGHT_HEIGHT), Moon.Z).Unit
-	const Blended = (RenderConfig.SunDirection :: Vector3):Lerp(MoonLight, Factor)
+	const Blended = DayLight:Lerp(MoonLight, Factor)
 	const Unit = if Blended.Magnitude > 1e-3 then Blended.Unit else MoonLight
 	LightSunVec = vector.create(Unit.X, Unit.Y, Unit.Z)
 
@@ -169,9 +180,9 @@ function Night.SkyColorAt(Degrees: number): Color3
 end
 
 --[=[
-	Writes this frame's lighting into the renderer's CameraFrame. The frame is what gets sent to the
-	worker Actors, so they light with the same values without touching Lighting themselves.
-	Call from the controller only (SyncCameraCache).
+	Writes this frame's lighting into the renderer's CameraFrame. That frame is what goes to the
+	worker Actors, so they light the same way without touching Lighting themselves.
+	Controller only (SyncCameraCache calls it).
 ]=]
 function Night.WriteLight(Frame: any)
 	refresh()

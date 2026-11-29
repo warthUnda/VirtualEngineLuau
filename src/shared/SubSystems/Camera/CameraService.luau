@@ -34,6 +34,9 @@ const MAX_PITCH_RAD = math.rad(CameraConfig.CameraMaxVerticalAngle :: number) ::
 const PLAYER_EYE_OFFSET = CameraConfig.CameraPlayerEyeOffset :: number
 const EYE_OFFSET_VEC = Vector3.new(0, PLAYER_EYE_OFFSET, 0) :: Vector3
 const MOUSE_UNLOCK_KEY = CameraConfig.CameraMouseUnlockKey :: Enum.KeyCode
+const LOOK_SENSITIVITY = CameraConfig.CameraLookSensitivity :: number
+const STEP_SMOOTHING = CameraConfig.CameraStepSmoothing :: number
+const STEP_SMOOTHING_MAX_DELTA = CameraConfig.CameraStepSmoothingMaxDelta :: number
 
 export type CameraObject = {
 	ClassName: string,
@@ -55,14 +58,17 @@ export type CameraObject = {
 	ChangeFOV: (self: CameraObject, Val: number) -> (),
 	GetCFrame: (self: CameraObject) -> CFrame,
 	GetFOV: (self: CameraObject) -> number,
-	Step: (self: CameraObject) -> (),
+	Step: (self: CameraObject, Dt: number?) -> (),
 	Destroy: (self: CameraObject) -> (),
 }
 
+type PlayerModule = { GetData: () -> { Position: Vector3, Grounded: boolean } }
+
 -- Variables --
 local ActiveCamera: CameraObject = nil :: any
-local CachedPlayerModule: { GetData: () -> { Position: Vector3 } }? = nil
+local CachedPlayerModule: PlayerModule? = nil
 local LastMousePosition: Vector2? = nil
+local SmoothedEyeY: number? = nil
 
 -- Tables --
 local CameraService = {
@@ -153,12 +159,35 @@ local function updateMouseLook(CamObj: CameraObject)
 		CamObj.CameraRotation = CameraHelper.ComputeLookRotation(
 			CamObj.CameraRotation,
 			Vector3.new(MouseDelta.X, MouseDelta.Y, 0),
-			MAX_PITCH_RAD
+			MAX_PITCH_RAD,
+			LOOK_SENSITIVITY
 		)
 	end
 end
 
-local function stepCameraTransform(CamObj: CameraObject)
+-- eases the eye height after a step up/down so stairs and ledges don't pop the view
+-- falling, teleports and big jumps snap right away
+local function smoothEyeHeight(TargetY: number, Grounded: boolean, Dt: number?): number
+	const Current = SmoothedEyeY
+	if
+		Current == nil
+		or Dt == nil
+		or STEP_SMOOTHING <= 0
+		or not Grounded
+		or math.abs(TargetY - Current) > STEP_SMOOTHING_MAX_DELTA
+	then
+		SmoothedEyeY = TargetY
+		return TargetY
+	end
+
+	-- frame rate independent ease
+	const Alpha = 1 - math.exp(-STEP_SMOOTHING * Dt)
+	const NewY = Current + (TargetY - Current) * Alpha
+	SmoothedEyeY = NewY
+	return NewY
+end
+
+local function stepCameraTransform(CamObj: CameraObject, Dt: number?)
 	if not CamObj.Active then
 		return
 	end
@@ -166,11 +195,19 @@ local function stepCameraTransform(CamObj: CameraObject)
 		const ResolvedPlayer: any = require(SubSystemsFolder:WaitForChild("Player"))
 		CachedPlayerModule = ResolvedPlayer
 	end
-	const PlayerMod = CachedPlayerModule :: { GetData: () -> { Position: Vector3 } }
+	const PlayerMod = CachedPlayerModule :: PlayerModule
 	const CustomHost = CamObj.Host :: BasePart?
-	const EyePos = if CustomHost and CustomHost.Parent
-		then CustomHost.Position
-		else PlayerMod.GetData().Position + EYE_OFFSET_VEC :: Vector3
+
+	local EyePos: Vector3
+	if CustomHost and CustomHost.Parent then
+		SmoothedEyeY = nil
+		EyePos = CustomHost.Position
+	else
+		const Data = PlayerMod.GetData()
+		const Target = Data.Position + EYE_OFFSET_VEC
+		EyePos = Vector3.new(Target.X, smoothEyeHeight(Target.Y, Data.Grounded, Dt), Target.Z)
+	end
+
 	const Rot = CamObj.CameraRotation :: Vector2
 	CamObj.CameraCFrame = CFrame.new(EyePos) * CFrame.fromEulerAnglesYXZ(Rot.Y, Rot.X, 0)
 end
@@ -180,18 +217,14 @@ local function bindCameraInputs(CamObj: CameraObject)
 		return
 	end
 
-	const Connections = CamObj.ConnectionList
-	table.insert(Connections, UserInputService.InputBegan:Connect(function(Input: InputObject, GameProcessed: boolean)
+	-- the camera position is updated in Step (after the player moved), no second update here
+	table.insert(CamObj.ConnectionList, UserInputService.InputBegan:Connect(function(Input: InputObject, GameProcessed: boolean)
 		if GameProcessed or Input.KeyCode ~= MOUSE_UNLOCK_KEY then
 			return
 		end
 		CamObj.LockMouse = not CamObj.LockMouse
 		LastMousePosition = nil
 		syncMouseLock(CamObj)
-	end))
-
-	table.insert(Connections, RunService.PostSimulation:Connect(function()
-		stepCameraTransform(CamObj)
 	end))
 end
 
@@ -290,6 +323,7 @@ function CameraService.SetCameraView(self: any, ViewType: string?)
 	const ResolvedView = ViewType or DEFAULT_CAMERA_VIEW
 	CamObj.CameraView = ResolvedView
 	LastMousePosition = nil
+	SmoothedEyeY = nil
 	disconnectAll(CamObj.ConnectionList)
 
 	if ResolvedView == "Default" then
@@ -319,7 +353,7 @@ function CameraService.SetCameraView(self: any, ViewType: string?)
 		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 		UserInputService.MouseIconEnabled = false
 	end
-	stepCameraTransform(CamObj)
+	stepCameraTransform(CamObj, nil)
 	bindCameraInputs(CamObj)
 end
 
@@ -374,12 +408,14 @@ end
 
 --[=[
 	Synchronizes the target camera's CFrame from its current host or player position and look rotation.
+	Call once per frame AFTER the player has moved. Pass the frame's dt so step smoothing works.
 	@param self any -- OOP CameraObject or CameraService facade.
+	@param Dt number? -- Frame delta time in seconds. Without it the camera snaps with no smoothing.
 ]=]
-function CameraService.Step(self: any)
+function CameraService.Step(self: any, Dt: number?)
 	const CamObj = resolveCamera(self)
 	updateMouseLook(CamObj)
-	stepCameraTransform(CamObj)
+	stepCameraTransform(CamObj, Dt)
 end
 
 --[=[

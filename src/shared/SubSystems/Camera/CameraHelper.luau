@@ -15,7 +15,7 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStor
 const BVH = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems"):WaitForChild("Bvh"))
 
 -- Configs --
-const LOOK_DIVISOR = 50 :: number
+const TWO_PI = math.pi * 2 :: number
 
 -- Tables --
 local CameraHelper = {}
@@ -41,20 +41,25 @@ end
 
 --[=[
 	Computes clamped yaw/pitch rotation from a single-player mouse delta.
+	Linear: every pixel turns the camera by the same amount, no matter how fast the mouse moves.
 	@param CurrentRotation Vector2 -- Current yaw (X) and pitch (Y) in radians.
-	@param InputDelta Vector3 -- Pointer movement delta.
+	@param InputDelta Vector3 -- Pointer movement delta in pixels.
 	@param MaxPitchRad number -- Maximum pitch magnitude in radians.
-	@return Vector2 -- Updated clamped (yaw, pitch) rotation in radians.
+	@param Sensitivity number -- Radians of turn per pixel.
+	@return Vector2 -- Updated (yaw, pitch) rotation in radians. Yaw is wrapped to -pi..pi, pitch is clamped.
 ]=]
-function CameraHelper.ComputeLookRotation(CurrentRotation: Vector2, InputDelta: Vector3, MaxPitchRad: number): Vector2
-	const MagX = math.sqrt(math.abs(InputDelta.X)) / LOOK_DIVISOR :: number
-	const MagY = math.sqrt(math.abs(InputDelta.Y)) / LOOK_DIVISOR :: number
-	const DeltaX = if InputDelta.X > 0 then MagX else -MagX :: number
-	const DeltaY = if InputDelta.Y > 0 then MagY else -MagY :: number
-	return Vector2.new(
-		CurrentRotation.X - DeltaX,
-		math.clamp(CurrentRotation.Y - DeltaY, -MaxPitchRad, MaxPitchRad)
-	)
+function CameraHelper.ComputeLookRotation(
+	CurrentRotation: Vector2,
+	InputDelta: Vector3,
+	MaxPitchRad: number,
+	Sensitivity: number
+): Vector2
+	const Yaw = CurrentRotation.X - InputDelta.X * Sensitivity :: number
+	const Pitch = math.clamp(CurrentRotation.Y - InputDelta.Y * Sensitivity, -MaxPitchRad, MaxPitchRad) :: number
+
+	-- keep yaw small so it never loses float precision after lots of spinning
+	const WrappedYaw = (Yaw + math.pi) % TWO_PI - math.pi :: number
+	return Vector2.new(WrappedYaw, Pitch)
 end
 
 --[=[

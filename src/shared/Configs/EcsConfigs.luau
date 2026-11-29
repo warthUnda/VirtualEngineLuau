@@ -13,6 +13,10 @@ EcsConfigs.DirectionStride = 36 -- 3 vector3
 EcsConfigs.SizeStride = 12
 
 EcsConfigs.EntityStride = 56 -- in bits, how big a entity is
-EcsConfigs.MaxEntities = 50 -- maximum amount of entities inside of one storage at a time
+
+-- maximum amount of entities inside of one storage at a time
+-- was 50, which silently dropped every part after the 50th (no render, no collision)
+-- the hash grid stores ids in 16 bits, so 65535 is the hard ceiling
+EcsConfigs.MaxEntities = 2048
 
 return EcsConfigs

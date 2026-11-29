@@ -534,7 +534,17 @@ function RenderEntityStageHelper.StageEntitySlice(
 			const PackedColor = packLitColor(PartR, PartG, PartB, Illum)
 			const ScaleU = if Face.UAxisIndex == 1 then TileX elseif Face.UAxisIndex == 2 then TileY else TileZ :: number
 			const ScaleV = if Face.VAxisIndex == 1 then TileX elseif Face.VAxisIndex == 2 then TileY else TileZ :: number
-			const O0, O1, O2, O3 = Face.V0ByteOffset, Face.V1ByteOffset, Face.V2ByteOffset, Face.V3ByteOffset
+
+			-- the faces in VerticeFile are wound the opposite way from the cube fast path above.
+			-- the rasterizer throws away triangles with the wrong winding, so without this every
+			-- sphere, cylinder and wedge got culled and nothing showed up. swapping two vertices
+			-- (quad: 2nd and 4th, triangle: 2nd and 3rd) turns each face around.
+			local O0, O1, O2, O3 = Face.V0ByteOffset, Face.V1ByteOffset, Face.V2ByteOffset, Face.V3ByteOffset
+			if O3 >= 0 then
+				O1, O3 = O3, O1
+			else
+				O1, O2 = O2, O1
+			end
 
 			if AllInside then
 				const X0, Y0, IZ0 = buffer.readf32(ProjShapeVerts, O0), buffer.readf32(ProjShapeVerts, O0 + 4), buffer.readf32(ProjShapeVerts, O0 + 8)
@@ -588,5 +598,9 @@ function RenderEntityStageHelper.StageEntitiesDual(
 	DefaultEntitySlice.PropBuf = Storage.Settings
 	return RenderEntityStageHelper.StageEntitySlice(DefaultEntitySlice, Cam, Scratch, Out)
 end
+
+-- Shadows uses these to draw its polygons through the normal path
+RenderEntityStageHelper.SubmitClippedFace = submitClippedFace
+RenderEntityStageHelper.PackLitColor = packLitColor
 
 return RenderEntityStageHelper

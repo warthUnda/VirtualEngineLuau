@@ -1,83 +1,85 @@
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Uis = game:GetService("UserInputService")
+-- cuida dos comandos de movimento e do pulo do jogador local
 
-local Movement = {}
+local replicatedstorage = game:GetService("ReplicatedStorage")
+local userinputservice = game:GetService("UserInputService")
 
-local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-local SystemsFolder = SharedFolder:WaitForChild("Systems")
-local SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
-local Bvh = require(SystemsFolder:WaitForChild("Bvh"))
-local CameraStore = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
+local movement = {}
 
-local GROUND_CHECK_DISTANCE = 3
-local GROUND_CHECK_DIRECTION = Vector3.new(0, -1, 0)
+local shared = replicatedstorage:WaitForChild("Shared")
+local subsystems = shared:WaitForChild("SubSystems")
+local camerastore = require(subsystems:WaitForChild("Camera"):WaitForChild("CameraStore"))
 
-local WASD_KEYS: { [Enum.KeyCode]: string } = {
-	[Enum.KeyCode.W] = "W",
-	[Enum.KeyCode.A] = "A",
-	[Enum.KeyCode.S] = "S",
-	[Enum.KeyCode.D] = "D",
+local wasdkeys = {
+	[Enum.KeyCode.W] = "w",
+	[Enum.KeyCode.A] = "a",
+	[Enum.KeyCode.S] = "s",
+	[Enum.KeyCode.D] = "d",
 }
 
-local CurrentInputs = {
-	W = false,
-	A = false,
-	S = false,
-	D = false,
+local currentinputs = {
+	w = false,
+	a = false,
+	s = false,
+	d = false,
 }
 
-Movement.CurrentInputs = CurrentInputs
+local jumprequested = false
+local spaceheld = false
 
-Uis.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
-	if gameProcessed then
+movement.currentinputs = currentinputs
+
+userinputservice.InputBegan:Connect(function(input, gameprocessed)
+	if gameprocessed then
 		return
 	end
 
-	local keyName = WASD_KEYS[input.KeyCode]
-	if keyName then
-		CurrentInputs[keyName] = true
+	local keyname = wasdkeys[input.KeyCode]
+	if keyname then
+		currentinputs[keyname] = true
+	elseif input.KeyCode == Enum.KeyCode.Space and not spaceheld then
+		spaceheld = true
+		jumprequested = true
 	end
 end)
 
-Uis.InputEnded:Connect(function(input: InputObject)
-	local keyName = WASD_KEYS[input.KeyCode]
-	if keyName then
-		CurrentInputs[keyName] = false
+userinputservice.InputEnded:Connect(function(input)
+	local keyname = wasdkeys[input.KeyCode]
+	if keyname then
+		currentinputs[keyname] = false
+	elseif input.KeyCode == Enum.KeyCode.Space then
+		spaceheld = false
 	end
 end)
 
-function Movement.Step(PlayerPosition: Vector3?, BvhRoot: Bvh.Node?): (Vector3, number)
-	local UpOffset = 0
-	if PlayerPosition and BvhRoot then
-		local Hit, Distance = Bvh.raycast(BvhRoot, PlayerPosition, GROUND_CHECK_DIRECTION, GROUND_CHECK_DISTANCE)
-		if Hit and Distance then
-			UpOffset = GROUND_CHECK_DISTANCE - Distance
-		end
-	end
-
-	local ForwardInput = (if CurrentInputs.W then 1 else 0) - (if CurrentInputs.S then 1 else 0)
-	local RightInput = (if CurrentInputs.D then 1 else 0) - (if CurrentInputs.A then 1 else 0)
-
-	local CamLook = CameraStore.GetCameraLook()
-	local CamRight = CameraStore.GetCameraRight()
-	local FlatForward = Vector3.new(CamLook.X, 0, CamLook.Z)
-	local FlatRight = Vector3.new(CamRight.X, 0, CamRight.Z)
-
-	-- if the camera is looking mathematically up or down completely, avoid division by zero of course
-	if FlatForward.Magnitude > 0 then
-		FlatForward = FlatForward.Unit
-	end
-
-	if FlatRight.Magnitude > 0 then
-		FlatRight = FlatRight.Unit
-	end
-
-	local MoveDir = FlatForward * ForwardInput + FlatRight * RightInput
-	if MoveDir.Magnitude > 0 then
-		MoveDir = MoveDir.Unit
-	end
-
-	return MoveDir, UpOffset
+function movement.consumejumprequest(): boolean
+	local requested = jumprequested
+	jumprequested = false
+	return requested
 end
 
-return Movement
+function movement.step(): Vector3
+	local forwardinput = (if currentinputs.w then 1 else 0) - (if currentinputs.s then 1 else 0)
+	local rightinput = (if currentinputs.d then 1 else 0) - (if currentinputs.a then 1 else 0)
+
+	local camlook = camerastore.GetCameraLook()
+	local camright = camerastore.GetCameraRight()
+	local flatforward = Vector3.new(camlook.X, 0, camlook.Z)
+	local flatright = Vector3.new(camright.X, 0, camright.Z)
+
+	if flatforward.Magnitude > 0 then
+		flatforward = flatforward.Unit
+	end
+
+	if flatright.Magnitude > 0 then
+		flatright = flatright.Unit
+	end
+
+	local movedirection = flatforward * forwardinput + flatright * rightinput
+	if movedirection.Magnitude > 0 then
+		movedirection = movedirection.Unit
+	end
+
+	return movedirection
+end
+
+return movement

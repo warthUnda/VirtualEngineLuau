@@ -21,6 +21,9 @@ const RenderConfig =
 const TEXTURE_SIZE = RenderConfig.TextureSize :: number
 const MAX_TEXTURE_ID = RenderConfig.MaxTextureRegistryId :: number
 
+-- The studs texture always lives in the last slot of the 8-bit id range.
+const STUDS_TEXTURE_ID = MAX_TEXTURE_ID :: number
+
 export type TextureEntry = {
 	Id: number,
 	Url: string,
@@ -41,6 +44,85 @@ TextureTable.UrlToId = {} :: { [string]: number }
 TextureTable.CachedBuffers = {} :: { [number]: buffer }
 
 -- Functions --
+-- ============================================================================
+-- 0. BUILT-IN PROCEDURAL TEXTURES
+-- ============================================================================
+
+--[=[
+	Paints a single RGBA texel into a pixel buffer using a grey value.
+	@param Pixels buffer -- Target RGBA buffer.
+	@param Offset number -- Byte offset of the texel.
+	@param Shade number -- Grey value, clamped to 0-255.
+]=]
+local function WriteGreyTexel(Pixels: buffer, Offset: number, Shade: number)
+	const Value = math.clamp(math.floor(Shade), 0, 255)
+	buffer.writeu8(Pixels, Offset, Value)
+	buffer.writeu8(Pixels, Offset + 1, Value)
+	buffer.writeu8(Pixels, Offset + 2, Value)
+	buffer.writeu8(Pixels, Offset + 3, 255)
+end
+
+--[=[
+	Builds the procedural studs texture: a light plate with one round raised stud in the
+	middle. Light comes from the top-left so the stud looks slightly domed, and a darker
+	ring around it fakes the shadow where the stud meets the plate.
+	The texture is kept close to white so the part's own color tints it cleanly.
+	@return buffer -- TEXTURE_SIZE x TEXTURE_SIZE RGBA buffer.
+]=]
+local function BuildStudsBuffer(): buffer
+	const Pixels = buffer.create(TEXTURE_SIZE * TEXTURE_SIZE * 4)
+	const Center = (TEXTURE_SIZE - 1) / 2 :: number
+	const StudRadius = TEXTURE_SIZE * 0.32 :: number
+	const ShadowWidth = TEXTURE_SIZE * 0.06 :: number
+
+	for Y = 0, TEXTURE_SIZE - 1 do
+		for X = 0, TEXTURE_SIZE - 1 do
+			const OffsetX = X - Center :: number
+			const OffsetY = Y - Center :: number
+			const Distance = math.sqrt(OffsetX * OffsetX + OffsetY * OffsetY) :: number
+
+			local Shade = 225 :: number -- flat plate
+
+			if Distance <= StudRadius then
+				-- Top of the stud, brighter toward the top-left.
+				const Lean = (-OffsetX - OffsetY) / (StudRadius * 2) :: number
+				Shade = 238 + Lean * 24
+			elseif Distance <= StudRadius + ShadowWidth then
+				-- Thin dark ring where the stud meets the plate.
+				Shade = 170
+			end
+
+			-- Faint seam along the top and left edge so tiled studs read as separate tiles.
+			if X == 0 or Y == 0 then
+				Shade -= 25
+			end
+
+			WriteGreyTexel(Pixels, (Y * TEXTURE_SIZE + X) * 4, Shade)
+		end
+	end
+
+	return Pixels
+end
+
+--[=[
+	Registers the built-in textures that must always exist (currently just studs).
+	Called once at load and again after ResetEntries, because that wipes every table.
+]=]
+local function RegisterBuiltInTextures()
+	TextureTable.CachedBuffers[STUDS_TEXTURE_ID] = BuildStudsBuffer()
+	TextureTable.IdToName[STUDS_TEXTURE_ID] = "studs"
+	TextureTable.NameToId["studs"] = STUDS_TEXTURE_ID
+	TextureTable.IdToUrl[STUDS_TEXTURE_ID] = "procedural://studs"
+	TextureTable.UrlToId["procedural://studs"] = STUDS_TEXTURE_ID
+	TextureTable.Entries[STUDS_TEXTURE_ID] = {
+		Id = STUDS_TEXTURE_ID,
+		Url = "procedural://studs",
+		Name = "studs",
+	}
+end
+
+RegisterBuiltInTextures()
+
 -- ============================================================================
 -- 1. URL NORMALIZATION, BUFFER RESAMPLING & EDITABLEIMAGE DECODING
 -- ============================================================================
@@ -128,6 +210,7 @@ end
 
 --[=[
 	Clears all dynamic entries from TextureTable before scanning Workspace decals.
+	The built-in studs texture is put straight back afterwards.
 ]=]
 function TextureTable.ResetEntries()
 	table.clear(TextureTable.Entries)
@@ -137,6 +220,7 @@ function TextureTable.ResetEntries()
 	table.clear(TextureTable.UrlToId)
 	table.clear(TextureTable.CachedBuffers)
 	NextDynamicId = 1
+	RegisterBuiltInTextures()
 	CacheVersion += 1
 end
 

@@ -2,9 +2,10 @@
 
 -- NightSky
 -- moon + stars, drawn behind the renderer's ImageLabel exactly like the sun disc and the sky gradient.
--- the renderer clears with alpha 0, so rendered geometry hides them for free (no raycasts needed).
 --  * ZIndex: Sky = -1, these = 0, ViewportLabel = 1
 --  * the moon follows Lighting:GetMoonDirection(), so it follows Lighting.ClockTime like the sun
+--  * the moon asks SkyOcclusion how much of it the camera can see and fades out when it's blocked,
+--    same idea as the sun (Sun.Step keeps SkyOcclusion fed every frame)
 --  * everything fades in with Night.GetFactor(), stars a bit later than the moon so dusk isn't instantly starry
 --  * also starts the day/night cycle (Night.StartCycle). Put this next to Sky.client in the client folder.
 
@@ -19,6 +20,7 @@ const RunService = game:GetService("RunService")
 const ConfigsFolder = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const Night = require(ConfigsFolder:WaitForChild("Night"))
+const SkyOcclusion = require(script.Parent:WaitForChild("SkyOcclusion"))
 
 -- Configs --
 const RENDER_GUI_NAME = RenderConfig.RendererScreenGuiName :: string
@@ -34,6 +36,7 @@ const MOON_GLOW_SCALE = 12 -- in disc diameters
 const MOON_GLOW_STRENGTH = 0.35
 const MOON_SET_FADE_START = 6 -- degrees of elevation where it starts fading near the horizon
 const MOON_SET_FADE_END = -3
+const MOON_FADE_SPEED = 12 -- how fast it fades when something blocks it, same as the sun
 
 const DISC_PIXELS = 128
 const GLOW_PIXELS = 128
@@ -214,6 +217,7 @@ while #Stars < STAR_COUNT do
 end
 
 local AllHidden = true
+local MoonVisibility = 0 -- 0 to 1, how much of the moon the camera can see (eased)
 
 local function hideEverything()
 	if AllHidden then
@@ -232,7 +236,7 @@ Night.StartCycle()
 
 -- Update Loop --
 
-const Connection = RunService.RenderStepped:Connect(function()
+const Connection = RunService.RenderStepped:Connect(function(dt: number)
 	const Camera = workspace.CurrentCamera
 	if Camera == nil or MoonDisc.Parent == nil then
 		return
@@ -259,7 +263,11 @@ const Connection = RunService.RenderStepped:Connect(function()
 	const MoonX, MoonY, MoonZ = MoonDir:Dot(Right), MoonDir:Dot(Up), MoonDir:Dot(Look)
 
 	if MoonZ > 0.02 and MoonFade > 0 then
-		const Strength = smooth(Factor) * MoonFade
+		-- can the camera actually see the moon? ease toward the answer so it fades instead of popping
+		const Clear = SkyOcclusion.GetClearFraction(MoonDir, MOON_ANGULAR_RADIUS)
+		MoonVisibility += (Clear - MoonVisibility) * (1 - math.exp(-MOON_FADE_SPEED * dt))
+
+		const Strength = smooth(Factor) * MoonFade * MoonVisibility
 		const Diameter = math.max(3, 2 * math.tan(MOON_ANGULAR_RADIUS) * Scale)
 		const MoonPos = UDim2.fromOffset(ScreenCX + (MoonX / MoonZ) * Scale, ScreenCY - (MoonY / MoonZ) * Scale)
 

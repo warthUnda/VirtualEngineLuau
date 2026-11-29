@@ -1,11 +1,12 @@
 --!strict
 
 -- Sun
--- draws the sun and uses the renderer's BVH to see how much of it is visible.
+-- draws the sun and checks how much of it the camera can actually see.
 --  * direction comes from Lighting:GetSunDirection(), so it follows Lighting.ClockTime
---  * the disc sits behind the ViewportLabel (like Sky), so rendered geometry hides it exactly
---  * bloom, glow, lens ghosts and screen glare sit above the viewport and are scaled by the
---    fraction of sample rays that reach the sun without hitting an entity
+--  * SkyOcclusion shoots a few rays at the sun's disc, the fraction that get through is the visibility
+--  * disc, bloom and glow sit behind the ViewportLabel (like Sky), so geometry covers them exactly
+--  * lens ghosts and screen glare sit on top, and all of it fades with the visibility, so when
+--    something is in front of the sun none of it shows
 --  * all the soft shapes are procedural EditableImages made once at Initialize
 
 -- Services --
@@ -17,15 +18,10 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage")
 -- Libraries --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
-const EntityBvh = require(
-	SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("EntityBvh")
-)
-const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
+const SkyOcclusion = require(script.Parent:WaitForChild("SkyOcclusion"))
 
 -- Configs --
 const RENDER_GUI_NAME = RenderConfig.RendererScreenGuiName :: string
-const NEAR_CLIP = RenderConfig.RenderNearClip :: number
-const FAR_CLIP = RenderConfig.RenderFarClip :: number
 
 const SUN_ANGULAR_RADIUS = math.rad(2.5)
 const FADE_SPEED = 12 -- how fast visibility chases its target, higher = snappier
@@ -52,33 +48,7 @@ const Ghosts: { { Along: number, Size: number, Strength: number, Color: Color3 }
 
 const GLARE_STRENGTH = 0.35 -- max screen wash when looking straight at an unblocked sun
 
-export type Storage = EcsTypes.EcsStorageTable
-
--- the only bits of the renderer we read, a full RenderObject fits
-type RendererLike = {
-	CullBvh: EntityBvh.EntityBvh?,
-	CurrentFrame: number,
-}
-
--- Sample rays --
--- 9 offsets over the disc: the centre, 4 at half radius, 4 at 90% (rotated 45 degrees).
--- the directions themselves are rebuilt every frame because the sun moves.
-const SamplePattern: { { Radius: number, Cos: number, Sin: number } } = {}
-local function addPattern(Radius: number, Angle: number)
-	table.insert(SamplePattern, {
-		Radius = math.tan(SUN_ANGULAR_RADIUS) * Radius,
-		Cos = math.cos(Angle),
-		Sin = math.sin(Angle),
-	})
-end
-addPattern(0, 0)
-for I = 0, 3 do
-	addPattern(0.5, I * math.pi / 2)
-end
-for I = 0, 3 do
-	addPattern(0.9, I * math.pi / 2 + math.pi / 4)
-end
-const SampleDirs: { vector } = table.create(#SamplePattern, vector.zero)
+export type Storage = SkyOcclusion.Storage
 
 -- Variables --
 local Gui: ScreenGui? = nil
@@ -88,8 +58,6 @@ local Glow: ImageLabel? = nil
 local Glare: Frame? = nil
 const GhostLabels: { ImageLabel } = {}
 local Visibility = 1
-local LastRendererFrame = -1
-local OwnBvh: EntityBvh.EntityBvh? = nil -- only used if the renderer has no BVH of its own
 
 local Sun = {}
 
@@ -162,44 +130,6 @@ local function setVisible(Value: boolean)
 	end
 end
 
--- spreads the sample rays over the sun's disc around the current direction
-local function updateSampleDirs(SunVec: vector)
-	const Helper = if math.abs(SunVec.y) < 0.99 then vector.create(0, 1, 0) else vector.create(1, 0, 0)
-	const AxisA = vector.normalize(vector.cross(SunVec, Helper))
-	const AxisB = vector.cross(SunVec, AxisA)
-	for I, Pattern in SamplePattern do
-		SampleDirs[I] = vector.normalize(
-			SunVec + AxisA * (Pattern.Radius * Pattern.Cos) + AxisB * (Pattern.Radius * Pattern.Sin)
-		)
-	end
-end
-
--- the tree the renderer already keeps up to date. EntityBvh.Update refits it every DrawFrame (and
--- rebuilds it when entities spawn/despawn or the refits get sloppy), so moving entities are covered.
--- if the renderer skipped this frame (previous one still in flight) we sync it ourselves.
-local function getTree(RendererInstance: RendererLike, Storage: Storage, EntityCount: number): EntityBvh.EntityBvh
-	const RenderedFrame = RendererInstance.CurrentFrame
-	const RendererAdvanced = RenderedFrame ~= LastRendererFrame
-	LastRendererFrame = RenderedFrame
-
-	const Tree = RendererInstance.CullBvh
-	if Tree ~= nil then
-		if not RendererAdvanced then
-			EntityBvh.Update(Tree, Storage, EntityCount)
-		end
-		return Tree
-	end
-
-	-- culling is off or nothing was in the scene yet: keep our own tree
-	local Own = OwnBvh
-	if Own == nil then
-		Own = EntityBvh.new(math.max(EntityCount, 16))
-		OwnBvh = Own
-	end
-	EntityBvh.Update(Own :: EntityBvh.EntityBvh, Storage, EntityCount)
-	return Own :: EntityBvh.EntityBvh
-end
-
 -- Functions --
 
 --[=[
@@ -234,10 +164,12 @@ function Sun.Initialize()
 	-- colours are set every frame in Step (they depend on the sun's height), white is just a start
 	const White = Color3.new(1, 1, 1)
 	Gui = RenderGui
-	-- Sky is -1, ViewportLabel is 1, so the disc at 0 sits between them and everything else on top
+	-- Sky is -1, ViewportLabel is 1. The disc, glow and bloom all sit at 0, between the two, so
+	-- anything the renderer draws (walls, towers, whatever) covers them. Created in this order
+	-- so the glow and bloom draw over the disc. Only the ghosts and glare go on top of the view.
 	Disc = makeImage("SunDisc", DiscTexture, White, 0, RenderGui)
-	Glow = makeImage("SunGlow", GlowTexture, White, 2, RenderGui)
-	Bloom = makeImage("SunBloom", GlowTexture, White, 2, RenderGui)
+	Glow = makeImage("SunGlow", GlowTexture, White, 0, RenderGui)
+	Bloom = makeImage("SunBloom", GlowTexture, White, 0, RenderGui)
 	for I, Ghost in Ghosts do
 		table.insert(GhostLabels, makeImage("SunGhost" .. I, GhostTexture, Ghost.Color, 2, RenderGui))
 	end
@@ -256,8 +188,12 @@ end
 
 --[=[
 	Call once per frame AFTER Renderer:DrawFrame so the BVH is already synced to this frame.
+	This also hands the renderer to SkyOcclusion, which NightSky uses for the moon, so it has
+	to keep running even while the sun is down.
 ]=]
-function Sun.Step(dt: number, RendererInstance: RendererLike, Storage: Storage, EntityCount: number)
+function Sun.Step(dt: number, RendererInstance: SkyOcclusion.RendererLike, Storage: Storage, EntityCount: number)
+	SkyOcclusion.Update(RendererInstance, Storage, EntityCount)
+
 	const Camera = workspace.CurrentCamera
 	const ActiveGui, ActiveDisc, ActiveBloom, ActiveGlow, ActiveGlare = Gui, Disc, Bloom, Glow, Glare
 	if
@@ -294,18 +230,8 @@ function Sun.Step(dt: number, RendererInstance: RendererLike, Storage: Storage, 
 		return
 	end
 
-	-- how much of the disc can the camera see?
-	updateSampleDirs(vector.create(SunWorld.X, SunWorld.Y, SunWorld.Z))
-	const Tree = getTree(RendererInstance, Storage, EntityCount)
-	const CamPos = CamCF.Position
-	const Origin = vector.create(CamPos.X, CamPos.Y, CamPos.Z)
-	local Clear = 0
-	for I = 1, #SampleDirs do
-		if EntityBvh.Raycast(Tree, Storage, Origin, SampleDirs[I], FAR_CLIP, NEAR_CLIP) == nil then
-			Clear += 1
-		end
-	end
-	const Target = Clear / #SampleDirs
+	-- how much of the disc can the camera see? ease toward it so it fades instead of popping
+	const Target = SkyOcclusion.GetClearFraction(SunWorld, SUN_ANGULAR_RADIUS)
 	Visibility += (Target - Visibility) * (1 - math.exp(-FADE_SPEED * dt))
 	const Strength = Visibility * DayFactor
 
@@ -325,11 +251,12 @@ function Sun.Step(dt: number, RendererInstance: RendererLike, Storage: Storage, 
 	setVisible(true)
 	const SunPos = UDim2.fromOffset(SunX, SunY)
 
-	-- the disc is behind the viewport, so geometry covers it exactly. It only fades with the horizon.
+	-- the disc used to rely on sitting behind the viewport. now it also fades with Strength, so
+	-- if the sun is blocked it goes fully transparent no matter what is drawn on top of it
 	ActiveDisc.Position = SunPos
 	ActiveDisc.Size = UDim2.fromOffset(Diameter, Diameter)
 	ActiveDisc.ImageColor3 = CoreColor
-	ActiveDisc.ImageTransparency = 1 - DayFactor
+	ActiveDisc.ImageTransparency = 1 - Strength
 
 	ActiveBloom.Position = SunPos
 	ActiveBloom.Size = UDim2.fromOffset(Diameter * BLOOM_SCALE, Diameter * BLOOM_SCALE)

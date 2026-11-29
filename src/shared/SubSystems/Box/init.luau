@@ -5,8 +5,8 @@
 --[=[
 	@class Box
 	Stateless spatial query library over the HashGrid with frozen read-only result views,
-	full 15-axis OBB SAT voxel filtering, axis-aligned fast paths, and register-level
-	64-bit entity deduplication.
+	full 15-axis OBB SAT voxel filtering, axis-aligned fast paths, and per-query
+	entity deduplication through a stamp buffer (works for every entity id, no 64 cap).
 ]=]
 
 -- Services --
@@ -35,15 +35,18 @@ local VOXEL_STRIDE = HashGridConfigs.VoxelStride
 local BOX_BUFFER_BYTE_SIZE = HashGridConfigs.BoxBufferByteSize
 local EPSILON = HashGridConfigs.Epsilon
 local MAX_ENTITIES = EcsConfigs.MaxEntities
-local REGISTER_ENTITY_CAP = math.min(MAX_ENTITIES, 64)
 
 -- Variables --
 local HasWarnedEntityCap = false
+local QueryStamp = 0 -- goes up by one for every query, so old marks never count as "seen"
 
 -- Tables --
 local Box = {}
 local BoxBackingIds: { number } = table.create(MAX_ENTITIES)
 local BoundsBackingIds: { number } = table.create(MAX_ENTITIES)
+
+-- one u32 per entity id: the stamp of the last query that saw it
+local SeenStamps = buffer.create(MAX_ENTITIES * 4)
 
 -- Local Functions --
 local function CreateReadOnlyView(BackingIds: { number }): { number }
@@ -87,29 +90,38 @@ local function ClampLocalVoxelSpan(QueryMin: number, QueryMax: number, EntryMin:
 	return StartVoxel, EndVoxel
 end
 
+--[[
+	"Seen" tracking for one query.
+	The callers carry two numbers through the loops (SeenLow, SeenHigh) and start both at 0.
+	SeenLow is the stamp of this query. It stays 0 until the first entity is committed,
+	and nothing can have been seen before that, so no stamp has to be handed out early.
+	SeenHigh isn't used anymore, it is only passed along so the callers didn't have to change.
+]]
 local function IsEntitySeenOrInvalid(EcsId: number, SeenLow: number, SeenHigh: number): boolean
 	if EcsId == 0 then
 		return true
 	end
 
-	if EcsId > REGISTER_ENTITY_CAP then
+	if EcsId > MAX_ENTITIES then
 		if not HasWarnedEntityCap then
 			HasWarnedEntityCap = true
 			warn(
 				"[Box] Encountered EcsId ("
 					.. tostring(EcsId)
 					.. ") exceeding supported entity cap ("
-					.. tostring(REGISTER_ENTITY_CAP)
+					.. tostring(MAX_ENTITIES)
 					.. ")."
 			)
 		end
 		return true
 	end
 
-	if EcsId <= 32 then
-		return bit32.band(SeenLow, bit32.lshift(1, EcsId - 1)) ~= 0
+	-- first hit of this query, nothing is seen yet
+	if SeenLow == 0 then
+		return false
 	end
-	return bit32.band(SeenHigh, bit32.lshift(1, EcsId - 33)) ~= 0
+
+	return buffer.readu32(SeenStamps, (EcsId - 1) * 4) == SeenLow
 end
 
 local function CommitSeenEntity(
@@ -119,11 +131,13 @@ local function CommitSeenEntity(
 	SeenLow: number,
 	SeenHigh: number
 ): (number, number, number)
-	if EcsId <= 32 then
-		SeenLow = bit32.bor(SeenLow, bit32.lshift(1, EcsId - 1))
-	else
-		SeenHigh = bit32.bor(SeenHigh, bit32.lshift(1, EcsId - 33))
+	-- first hit of this query, hand out a new stamp
+	if SeenLow == 0 then
+		QueryStamp += 1
+		SeenLow = QueryStamp
 	end
+
+	buffer.writeu32(SeenStamps, (EcsId - 1) * 4, SeenLow)
 	ResultCount += 1
 	BackingIds[ResultCount] = EcsId
 	return ResultCount, SeenLow, SeenHigh
@@ -140,7 +154,7 @@ end
 	oriented box defined directly by its vector parts (Position, RightVector, UpVector,
 	LookVector, Size) with zero CFrame allocations or Euler conversions.
 	Performs coarse chunk lookup, an axis-aligned fast path or full 15-axis OBB SAT voxel
-	filtering with hoisted Y-row checks, LastWord run-skipping, and 64-bit register
+	filtering with hoisted Y-row checks, LastWord run-skipping, and stamp-buffer
 	deduplication, returning a frozen read-only result view.
 
 	@param Position Vector3 -- World-space center of the query box
@@ -391,7 +405,7 @@ end
 --[=[
 	Queries the HashGrid for all unique ECS EntityIds within `Range` studs of `Position`.
 	Uses shared coarse grid bounds, sphere-vs-voxel closest-point distance pruning,
-	LastWord run-skipping, and 64-bit register deduplication, returning a frozen
+	LastWord run-skipping, and stamp-buffer deduplication, returning a frozen
 	read-only result view independent from `GetPartsInBox`.
 
 	@param Position Vector3 -- World-space query center

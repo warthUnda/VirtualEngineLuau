@@ -1,87 +1,95 @@
--- player module
--- handles local player state and lifecycle
+-- controla o movimento, a gravidade e o pulo do jogador local
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local replicatedstorage = game:GetService("ReplicatedStorage")
 
-local Bvh = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Systems"):WaitForChild("Bvh"))
-local MovementApplier = require(script.MovementApplier)
+local systems = replicatedstorage:WaitForChild("Shared"):WaitForChild("Systems")
+local bvh = require(systems:WaitForChild("Bvh"))
+local hashgrid = require(systems:WaitForChild("HashGrid"))
+local movementapplier = require(script.MovementApplier)
+local collision = require(script.Collision)
 
-local MOVE_SPEED = 16
+local move_speed = 16
+local jump_speed = 60
+local max_step_time = 1 / 20
 
 export type PlayerData = {
 	Position: Vector3,
 	Orientation: Vector3,
 	Direction: Vector3,
+	VelocityY: number,
+	Grounded: boolean,
 }
 
-local SingletonData: PlayerData = {
+local singletondata: PlayerData = {
 	Position = Vector3.zero,
 	Orientation = Vector3.zero,
 	Direction = Vector3.zero,
+	VelocityY = 0,
+	Grounded = false,
 }
 
-local Player = {}
-Player.__index = Player
+local player = {}
+player.__index = player
+player.Data = singletondata
 
--- shared singleton table accessible across modules
-Player.Data = SingletonData
+export type Player = typeof(setmetatable({} :: {
+	Enabled: boolean,
+	Data: PlayerData,
+}, player))
 
-export type Player = typeof(setmetatable(
-	{} :: {
-		Enabled: boolean,
-		Data: PlayerData,
-	},
-	Player
-))
-
-function Player.new(): Player
-	local self = setmetatable({
+function player.new(): Player
+	return setmetatable({
 		Enabled = false,
-		Data = SingletonData,
-	}, Player)
-
-	return self
+		Data = singletondata,
+	}, player)
 end
 
-function Player.GetData(): PlayerData
-	return SingletonData
+function player.GetData(): PlayerData
+	return singletondata
 end
 
-function Player:Initialize(initialPosition: Vector3?, initialOrientation: Vector3?, initialDirection: Vector3?)
+function player:Initialize(initialposition: Vector3?, initialorientation: Vector3?, initialdirection: Vector3?)
 	if self.Enabled then
 		return
 	end
 
-	SingletonData.Position = initialPosition or Vector3.zero
-	SingletonData.Orientation = initialOrientation or Vector3.zero
-	SingletonData.Direction = initialDirection or Vector3.new(0, 0, -1)
-
-	-- TODO: set up initial player state
+	singletondata.Position = initialposition or Vector3.zero
+	singletondata.Orientation = initialorientation or Vector3.zero
+	singletondata.Direction = initialdirection or Vector3.new(0, 0, -1)
+	singletondata.VelocityY = 0
+	singletondata.Grounded = false
 	self.Enabled = true
 end
 
-function Player:Step(dt: number, BvhRoot: Bvh.Node?)
+function player:Step(dt: number, bvhroot: bvh.Node?, grid: hashgrid.HashGrid?)
 	if not self.Enabled then
 		return
 	end
 
-	local moveDir, upOffset = MovementApplier.Step(SingletonData.Position, BvhRoot)
-	if moveDir.Magnitude > 0 then
-		SingletonData.Direction = moveDir
-		SingletonData.Position += moveDir * MOVE_SPEED * dt
+	dt = math.min(dt, max_step_time)
+
+	local movedirection = movementapplier.step()
+	if movedirection.Magnitude > 0 then
+		singletondata.Direction = movedirection
 	end
 
-	if upOffset > 0 then
-		SingletonData.Position += Vector3.new(0, upOffset, 0)
+	if movementapplier.consumejumprequest() and singletondata.Grounded then
+		singletondata.VelocityY = jump_speed
+		singletondata.Grounded = false
 	end
+
+	local wanted = singletondata.Position + movedirection * move_speed * dt
+	singletondata.Position, singletondata.VelocityY, singletondata.Grounded =
+		collision.Resolve(wanted, singletondata.VelocityY, movedirection, dt, bvhroot, grid)
 end
 
-function Player:Shutdown()
+function player:Shutdown()
 	self.Enabled = false
-
-	SingletonData.Position = Vector3.zero
-	SingletonData.Orientation = Vector3.zero
-	SingletonData.Direction = Vector3.zero
+	singletondata.Position = Vector3.zero
+	singletondata.Orientation = Vector3.zero
+	singletondata.Direction = Vector3.zero
+	singletondata.VelocityY = 0
+	singletondata.Grounded = false
 end
 
-return Player
+return player

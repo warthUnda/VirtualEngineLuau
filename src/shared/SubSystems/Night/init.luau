@@ -150,11 +150,12 @@ end
 
 	@param Frame any -- Renderer `CameraFrame` table.
 ]=]
-function Night.WriteLight(Frame: any)
+function Night.WriteLight(Frame: any): number
 	refresh()
 	Frame.SunVec = LightSunVec
 	Frame.AmbR, Frame.AmbG, Frame.AmbB = AmbR, AmbG, AmbB
 	Frame.DirR, Frame.DirG, Frame.DirB = DirR, DirG, DirB
+	return LastClock
 end
 
 --[=[

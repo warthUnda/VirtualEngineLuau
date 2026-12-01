@@ -28,6 +28,9 @@ NightConfig.SunMinLightHeight = 0.15 :: number
 NightConfig.DayLengthSeconds = 100 :: number
 NightConfig.StartClockTime = 14 :: number
 
+-- Number of time-of-day keyframe slices used to precompute and interpolate planar shadows across 0..24h.
+NightConfig.ShadowPrecomputeSlices = 12 :: number
+
 -- Sun elevation (degrees) at which it counts as full night / full day, twilight is the blend between.
 NightConfig.FullNightSunElevation = -6 :: number
 NightConfig.FullDaySunElevation = 8 :: number

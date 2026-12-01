@@ -17,15 +17,16 @@ const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 
 -- Libraries --
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
-const ViewCulling = require(RenderRoot:WaitForChild("Core"):WaitForChild("ViewCulling"))
+const ViewCulling = require(RenderRoot:WaitForChild("Culling"):WaitForChild("ViewCulling"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
-const RendererSystem = require(RenderRoot)
+const RendererLifecycleHelper =
+	require(RenderRoot:WaitForChild("Renderer"):WaitForChild("RendererLifecycleHelper"))
 const QuadRendererModule = require(RenderRoot:WaitForChild("QuadRenderer"))
 const TextureTable = require(RenderRoot:WaitForChild("Texture"):WaitForChild("TextureTable"))
-const Shadows = require(RenderRoot:WaitForChild("Controller"):WaitForChild("Shadows"))
+const Shadows = require(RenderRoot:WaitForChild("Shadows"))
 
-export type RenderOptions = RendererSystem.RenderOptions
-export type RenderObject = RendererSystem.RenderObject
+export type RenderOptions = RendererLifecycleHelper.RenderOptions
+export type RenderObject = RendererLifecycleHelper.RenderObject
 export type QuadRenderer = QuadRendererModule.QuadRenderer
 
 export type TextureEntry = TextureTable.TextureEntry
@@ -47,7 +48,7 @@ local Render = RenderConfig
 	@return RenderObject -- Constructed renderer instance.
 ]=]
 function Render.NewRenderer(Options: RenderOptions?): RenderObject
-	return RendererSystem.New(Options)
+	return RendererLifecycleHelper.New(Options)
 end
 
 --[=[

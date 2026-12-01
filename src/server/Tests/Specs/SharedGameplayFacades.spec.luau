@@ -324,6 +324,7 @@ return function()
 
 			ControllerTheoryFacade.ControllerRendererWeight = 3
 			ControllerTheoryFacade.ControllerAtmosphereWeight = 1
+			ControllerTheoryFacade.Apply()
 			expect(State.Weights.Renderer).to.be.near(0.75, 1e-6)
 			expect(State.Weights.Atmosphere).to.be.near(0.25, 1e-6)
 

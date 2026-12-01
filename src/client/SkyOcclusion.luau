@@ -2,26 +2,27 @@
 --!native
 --!optimize 2
 
---[=[
-	@class SkyOcclusion
-	Sun-disc raycast occlusion against `EntityBvh` with adaptive sample count
-	(`1`, `5`, or `9` rays) controlled by `AtmosphereShadowRep`.
-]=]
-
+-- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
+-- Imports --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const EntityBvh = require(
-	SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("EntityBvh")
+	SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Culling"):WaitForChild("EntityBvh")
 )
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const CameraStore = require(
 	SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore")
 )
 
+-- Settings --
 const NEAR_CLIP = RenderConfig.RenderNearClip :: number
 const FAR_CLIP = RenderConfig.RenderFarClip :: number
+const CACHE_SLOTS = 2 :: number
+const ORIGIN_EPS_SQ = 0.0625 :: number
+const DIR_DOT_MIN = 0.99985 :: number
+const REV_DRIFT_TTL = 0.1 :: number
 
 export type Storage = EcsTypes.EcsStorageTable
 
@@ -30,9 +31,12 @@ export type RendererLike = {
 	CurrentFrame: number,
 }
 
-const Offsets: { { X: number, Y: number } } = {}
+-- Variables --
+const OffsetX = {} :: { number }
+const OffsetY = {} :: { number }
 local function addOffset(Radius: number, Angle: number)
-	table.insert(Offsets, { X = Radius * math.cos(Angle), Y = Radius * math.sin(Angle) })
+	table.insert(OffsetX, Radius * math.cos(Angle))
+	table.insert(OffsetY, Radius * math.sin(Angle))
 end
 addOffset(0, 0)
 for I = 0, 3 do
@@ -42,73 +46,142 @@ for I = 0, 3 do
 	addOffset(0.9, I * math.pi / 2 + math.pi / 4)
 end
 
-local ActiveSampleCount = #Offsets :: number
+const TotalOffsets = #OffsetX :: number
+local ActiveSampleCount = TotalOffsets :: number
 local CurrentTree: EntityBvh.EntityBvh? = nil
 local CurrentStorage: Storage? = nil
+local CurrentEntityCount = 0 :: number
+local CurrentCamFrame: any = nil
+local CurrentRendererAdvanced = false :: boolean
 local LastRendererFrame = -1 :: number
 local OwnTree: EntityBvh.EntityBvh? = nil
+local NextCacheSlot = 1 :: number
+
+const CacheTree = table.create(CACHE_SLOTS) :: { EntityBvh.EntityBvh? }
+const CacheStorage = table.create(CACHE_SLOTS) :: { Storage? }
+const CacheRevision = table.create(CACHE_SLOTS, -2) :: { number }
+const CacheClock = table.create(CACHE_SLOTS, -1) :: { number }
+const CacheSamples = table.create(CACHE_SLOTS, -1) :: { number }
+const CacheRadius = table.create(CACHE_SLOTS, -1) :: { number }
+const CacheOrigin = table.create(CACHE_SLOTS, vector.zero) :: { vector }
+const CacheDir = table.create(CACHE_SLOTS, vector.zero) :: { vector }
+const CacheResult = table.create(CACHE_SLOTS, 1) :: { number }
 
 local SkyOcclusion = {}
 
+-- Functions --
+
+--[=[
+	Sets the number of disc rays cast per `GetClearFraction` query (`1..9`).
+]=]
 function SkyOcclusion.SetSampleCount(Count: number)
-	ActiveSampleCount = math.clamp(math.floor(Count), 1, #Offsets)
+	ActiveSampleCount = math.clamp(math.floor(Count), 1, TotalOffsets)
 end
 
+--[=[
+	Returns the active disc sample count (`1..9`).
+]=]
 function SkyOcclusion.GetSampleCount(): number
 	return ActiveSampleCount
 end
 
+--[=[
+	Synchronizes `SkyOcclusion` against `RendererInstance.CullBvh` (or an internal fallback BVH).
+]=]
 function SkyOcclusion.Update(RendererInstance: RendererLike, Storage: Storage, EntityCount: number)
 	CurrentStorage = Storage
-
+	CurrentEntityCount = EntityCount
+	CurrentCamFrame = (RendererInstance :: any).CameraFrame
 	const RenderedFrame = RendererInstance.CurrentFrame
-	const RendererAdvanced = RenderedFrame ~= LastRendererFrame
+	CurrentRendererAdvanced = RenderedFrame ~= LastRendererFrame
 	LastRendererFrame = RenderedFrame
-
-	const Tree = RendererInstance.CullBvh
-	if Tree ~= nil then
-		if not RendererAdvanced then
-			EntityBvh.Update(Tree, Storage, EntityCount)
-		end
-		CurrentTree = Tree
-		return
-	end
-
-	local Own = OwnTree
-	if Own == nil then
-		Own = EntityBvh.new(math.max(EntityCount, 16))
-		OwnTree = Own
-	end
-	EntityBvh.Update(Own :: EntityBvh.EntityBvh, Storage, EntityCount)
-	CurrentTree = Own
+	CurrentTree = RendererInstance.CullBvh
 end
 
+--[=[
+	Returns the fraction (`0..1`) of disc rays toward `Direction` unobstructed by world geometry.
+]=]
 function SkyOcclusion.GetClearFraction(Direction: Vector3, AngularRadius: number): number
-	const Tree = CurrentTree
 	const Storage = CurrentStorage
-	if Tree == nil or Storage == nil then
+	if Storage == nil then
 		return 1
 	end
 
-	const Dir = vector.create(Direction.X, Direction.Y, Direction.Z)
+	const Dir = vector.normalize(vector.create(Direction.X, Direction.Y, Direction.Z))
+	local Origin: vector
+	if CurrentCamFrame ~= nil and CurrentCamFrame.Pos ~= nil then
+		Origin = CurrentCamFrame.Pos
+	else
+		const CamTable = CameraStore.GetCameraTable()
+		const CamPos = if CamTable then CamTable.CameraCFrame.Position else Vector3.zero
+		Origin = vector.create(CamPos.X, CamPos.Y, CamPos.Z)
+	end
+	const Samples = math.clamp(ActiveSampleCount, 1, TotalOffsets) :: number
+	const Rev = if Storage.MutationRevision ~= nil then Storage.MutationRevision else -1 :: number
+	const NowClock = os.clock() :: number
+
+	const TargetTree = CurrentTree or OwnTree
+	if TargetTree ~= nil then
+		for Slot = 1, CACHE_SLOTS do
+			if
+				CacheTree[Slot] == TargetTree
+				and CacheStorage[Slot] == Storage
+				and CacheSamples[Slot] == Samples
+				and math.abs(CacheRadius[Slot] - AngularRadius) < 1e-4
+				and ((Rev >= 0 and CacheRevision[Slot] == Rev) or (NowClock - CacheClock[Slot]) < REV_DRIFT_TTL)
+			then
+				const DeltaO = Origin - CacheOrigin[Slot]
+				if vector.dot(DeltaO, DeltaO) < ORIGIN_EPS_SQ and vector.dot(Dir, CacheDir[Slot]) > DIR_DOT_MIN then
+					return CacheResult[Slot]
+				end
+			end
+		end
+	end
+
+	local Tree = CurrentTree
+	if Tree ~= nil then
+		if not CurrentRendererAdvanced then
+			EntityBvh.Update(Tree, Storage, CurrentEntityCount)
+		end
+	else
+		local Own = OwnTree
+		if Own == nil then
+			Own = EntityBvh.new(math.max(CurrentEntityCount, 16))
+			OwnTree = Own
+		end
+		EntityBvh.Update(Own :: EntityBvh.EntityBvh, Storage, CurrentEntityCount)
+		Tree = Own
+	end
+	if Tree == nil then
+		return 1
+	end
+
 	const Helper = if math.abs(Dir.y) < 0.99 then vector.create(0, 1, 0) else vector.create(1, 0, 0)
 	const AxisA = vector.normalize(vector.cross(Dir, Helper))
 	const AxisB = vector.cross(Dir, AxisA)
-	const Spread = math.tan(AngularRadius)
+	const Spread = math.tan(AngularRadius) :: number
 
-	const CamPos = CameraStore.GetCameraTable().CameraCFrame.Position
-	const Origin = vector.create(CamPos.X, CamPos.Y, CamPos.Z)
-
-	const Samples = math.clamp(ActiveSampleCount, 1, #Offsets) :: number
 	local Clear = 0 :: number
 	for I = 1, Samples do
-		const Offset = Offsets[I]
-		const Sample = vector.normalize(Dir + AxisA * (Spread * Offset.X) + AxisB * (Spread * Offset.Y))
+		const Sample = vector.normalize(Dir + AxisA * (Spread * OffsetX[I]) + AxisB * (Spread * OffsetY[I]))
 		if EntityBvh.Raycast(Tree, Storage, Origin, Sample, FAR_CLIP, NEAR_CLIP) == nil then
 			Clear += 1
 		end
 	end
-	return Clear / Samples
+
+	const Fraction = Clear / Samples :: number
+	const TargetSlot = NextCacheSlot :: number
+	NextCacheSlot = if TargetSlot >= CACHE_SLOTS then 1 else TargetSlot + 1
+	CacheTree[TargetSlot] = Tree
+	CacheStorage[TargetSlot] = Storage
+	CacheRevision[TargetSlot] = Rev
+	CacheClock[TargetSlot] = NowClock
+	CacheSamples[TargetSlot] = Samples
+	CacheRadius[TargetSlot] = AngularRadius
+	CacheOrigin[TargetSlot] = Origin
+	CacheDir[TargetSlot] = Dir
+	CacheResult[TargetSlot] = Fraction
+	return Fraction
 end
 
 return SkyOcclusion

@@ -26,8 +26,9 @@ const CameraService = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChi
 const CameraStore = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
 const Combat = require(ClientGameplayFolder:WaitForChild("Combat"))
 const EnemyGameplay = require(ClientGameplayFolder:WaitForChild("Enemies"))
-const Renderer = require(SystemsFolder:WaitForChild("Render"))
-const Shadows = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Controller"):WaitForChild("Shadows"))
+const RendererLifecycleHelper =
+	require(SystemsFolder:WaitForChild("Render"):WaitForChild("Renderer"):WaitForChild("RendererLifecycleHelper"))
+const Shadows = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Shadows"))
 const BVH = require(SystemsFolder:WaitForChild("Bvh"))
 const ControllerTheory = require(SystemsFolder:WaitForChild("ControllerTheory"))
 const AtmosphereShadowRep = ControllerTheory.AtmosphereShadowRep
@@ -84,7 +85,7 @@ end)
 
 ControllerTheory.Initialize()
 
-const RendererInstance = Renderer.New({
+const RendererInstance = RendererLifecycleHelper.New({
 	Storage = EcsStorage.GetStorage(),
 })
 RendererInstance:Init()

@@ -17,7 +17,7 @@ const ControllerTheoryMath = ControllerTheory.ControllerTheoryMath
 const ResourceController = ControllerTheory.ResourceController
 const RenderingRep = ControllerTheory.RenderingRep
 const AtmosphereShadowRep = ControllerTheory.AtmosphereShadowRep
-const Shadows = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Controller"):WaitForChild("Shadows"))
+const Shadows = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Shadows"))
 
 return function()
 	describe("ControllerTheoryMath", function()

@@ -15,22 +15,25 @@ const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const SystemsFolder = SharedFolder:WaitForChild("Systems")
 const SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
 const RenderFolder = SystemsFolder:WaitForChild("Render")
-const RenderCore = RenderFolder:WaitForChild("Core")
-const RenderController = RenderFolder:WaitForChild("Controller")
+const RenderCulling = RenderFolder:WaitForChild("Culling")
+const RenderGeometry = RenderFolder:WaitForChild("Geometry")
+const RenderRasterizer = RenderFolder:WaitForChild("Rasterizer")
 
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"))
 const ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
-const VerticeFile = require(RenderCore:WaitForChild("VerticeFile"))
-const RenderMath = require(RenderCore:WaitForChild("RenderMath"))
-const EntityBvh = require(RenderCore:WaitForChild("EntityBvh"))
-const ViewCulling = require(RenderCore:WaitForChild("ViewCulling"))
-const TileRasterizerMath = require(RenderCore:WaitForChild("TileRasterizerMath"))
-const RenderEntityStageHelper = require(RenderController:WaitForChild("RenderEntityStageHelper"))
-const WorkerPartitionHelper = require(RenderController:WaitForChild("WorkerPartitionHelper"))
+const VerticeFile = require(RenderGeometry:WaitForChild("Vertice"):WaitForChild("VerticeFile"))
+const RenderMath = require(RenderGeometry:WaitForChild("RenderMath"))
+const EntityBvh = require(RenderCulling:WaitForChild("EntityBvh"))
+const ViewCulling = require(RenderCulling:WaitForChild("ViewCulling"))
+const TileRasterizerMath = require(RenderRasterizer:WaitForChild("TileRasterizerMath"))
+const RenderEntityStageHelper = require(RenderGeometry:WaitForChild("RenderStage"):WaitForChild("RenderEntityStageHelper"))
+const WorkerPartitionHelper = require(RenderRasterizer:WaitForChild("WorkerPartitionHelper"))
 const TextureTable = require(RenderFolder:WaitForChild("Texture"):WaitForChild("TextureTable"))
 const QuadRenderer = require(RenderFolder:WaitForChild("QuadRenderer"))
-const QuadRendererHelper = require(RenderFolder:WaitForChild("QuadRendererHelper"))
+const QuadRendererHelper = require(RenderFolder:WaitForChild("QuadRenderer"):WaitForChild("QuadRendererHelper"))
+const Shadows = require(RenderFolder:WaitForChild("Shadows"))
+const RenderingRep = require(RenderFolder:WaitForChild("RenderingRep"))
 const SpriteGameObject = require(SubSystemsFolder:WaitForChild("GameObject"):WaitForChild("SpriteGameObject"))
 
 local function buildTestCameraFrame(Width: number, Height: number): RenderEntityStageHelper.CameraFrame
@@ -76,6 +79,29 @@ return function()
 			end
 		end)
 
+		it("exposes procedural mesh and face builders through VerticeFileHelper", function()
+			const HelperModule = RenderGeometry:WaitForChild("Vertice"):FindFirstChild("VerticeFileHelper") :: ModuleScript?
+			expect(HelperModule ~= nil).to.equal(true)
+			if not HelperModule then
+				return
+			end
+
+			const VerticeFileHelper = require(HelperModule)
+			const TestVerts = {
+				vector.create(0, 0, 0),
+				vector.create(1, 0, 0),
+				vector.create(0, 1, 0),
+			}
+			const Face = VerticeFileHelper.CreateFace(TestVerts, 1, 2, 3, nil, vector.create(0, 0, 1))
+			expect(Face.Normal).to.equal(vector.create(0, 0, 1))
+			expect(Face.V3ByteOffset).to.equal(-1)
+
+			expect(VerticeFileHelper.BuildSphereMesh().ShapeId).to.equal(1)
+			expect(VerticeFileHelper.BuildCylinderMesh().ShapeId).to.equal(2)
+			expect(VerticeFileHelper.BuildTriangleMesh().ShapeId).to.equal(3)
+			expect(VerticeFileHelper.BuildPlaneMesh().ShapeId).to.equal(4)
+		end)
+
 		it("routes untextured and textured entities via Settings TextureId bits", function()
 			const Storage = SettingsComponent.CreateStorage(8)
 			const Id1 = SettingsComponent.AllocateEntity(Storage)
@@ -102,6 +128,63 @@ return function()
 			expect(UntexCount > 0).to.equal(true)
 			expect(TexCount > 0).to.equal(true)
 			expect(buffer.readu32(Out.TexTris, 52)).to.equal(StudsId)
+		end)
+
+		it("syncs CameraFrame unconditionally without caching camera or projection fields", function()
+			const State: any = {
+				CameraFrame = buildTestCameraFrame(64, 64),
+			}
+			const CamCf = CFrame.new(1, 2, 3)
+			RenderMath.SyncCameraFrame(State, CamCf, 70, 128, 96)
+			expect(State.CachedCameraCFrame).to.equal(nil)
+			expect(State.CachedCameraFOV).to.equal(nil)
+			expect(State.CachedProjWidth).to.equal(nil)
+			expect(State.CachedProjHeight).to.equal(nil)
+			expect(State.CameraFrame.Pos).to.equal(vector.create(1, 2, 3))
+			expect(State.CameraFrame.Width).to.equal(128)
+			expect(State.CameraFrame.Height).to.equal(96)
+			const ExpectedFocal: number = RenderMath.GetProjectionParameters(70, 128, 96)
+			expect(math.abs(State.CameraFrame.FocalLength - ExpectedFocal) < 1e-4).to.equal(true)
+
+			State.CameraFrame.Pos = vector.zero
+			State.CameraFrame.FocalLength = 0
+			RenderMath.SyncCameraFrame(State, CamCf, 70, 128, 96)
+			expect(State.CameraFrame.Pos).to.equal(vector.create(1, 2, 3))
+			expect(math.abs(State.CameraFrame.FocalLength - ExpectedFocal) < 1e-4).to.equal(true)
+		end)
+
+		it("computes outcodes and clips 12B XYZ / 24B XYZUV polygons via PolygonMath", function()
+			const PolygonMathModule = RenderGeometry:WaitForChild("Polygon"):FindFirstChild("PolygonMath") :: ModuleScript?
+			expect(PolygonMathModule ~= nil).to.equal(true)
+			if not PolygonMathModule then
+				return
+			end
+
+			const PolygonMath = require(PolygonMathModule)
+			expect(PolygonMath.ComputeOutcode(0, 0, 5, 1.2, 1.2)).to.equal(0)
+			expect(bit32.btest(PolygonMath.ComputeOutcode(0, 0, 0.01, 1.2, 1.2), 1)).to.equal(true)
+			expect(bit32.btest(PolygonMath.ComputeOutcode(-10, 0, 5, 1.2, 1.2), 4)).to.equal(true)
+
+			const InXYZ, OutXYZ = buffer.create(48), buffer.create(96)
+			buffer.writef32(InXYZ, 0, 0); buffer.writef32(InXYZ, 4, 0); buffer.writef32(InXYZ, 8, 0)
+			buffer.writef32(InXYZ, 12, 2); buffer.writef32(InXYZ, 16, 0); buffer.writef32(InXYZ, 20, 4)
+			buffer.writef32(InXYZ, 24, -2); buffer.writef32(InXYZ, 28, 0); buffer.writef32(InXYZ, 32, 4)
+			const ClippedXYZ = PolygonMath.ClipPlaneXYZ(InXYZ, 3, OutXYZ, 1, 1) :: number
+			expect(ClippedXYZ).to.equal(4)
+			expect(math.abs(buffer.readf32(OutXYZ, 8) - 1) < 1e-4).to.equal(true)
+
+			const InUV, OutUV = buffer.create(96), buffer.create(192)
+			buffer.writef32(InUV, 0, 0); buffer.writef32(InUV, 4, 0); buffer.writef32(InUV, 8, 0)
+			buffer.writef32(InUV, 12, 0); buffer.writef32(InUV, 16, 0)
+			buffer.writef32(InUV, 24, 2); buffer.writef32(InUV, 28, 0); buffer.writef32(InUV, 32, 4)
+			buffer.writef32(InUV, 36, 1); buffer.writef32(InUV, 40, 0)
+			buffer.writef32(InUV, 48, -2); buffer.writef32(InUV, 52, 0); buffer.writef32(InUV, 56, 4)
+			buffer.writef32(InUV, 60, 0); buffer.writef32(InUV, 64, 1)
+			const ClippedUV = PolygonMath.ClipPlaneXYZUV(InUV, 3, OutUV, 1, 1) :: number
+			expect(ClippedUV).to.equal(4)
+			expect(math.abs(buffer.readf32(OutUV, 8) - 1) < 1e-4).to.equal(true)
+			expect(math.abs(buffer.readf32(OutUV, 16) - 0.25) < 1e-4).to.equal(true)
+			expect(math.abs(buffer.readf32(OutUV, 36) - 0.25) < 1e-4).to.equal(true)
 		end)
 	end)
 
@@ -233,6 +316,128 @@ return function()
 			const DrawnPixel = buffer.readu32(BandPixels, CenterOff)
 			expect(bit32.band(bit32.rshift(DrawnPixel, 8), 0xFF) > bit32.band(DrawnPixel, 0xFF)).to.equal(true)
 			expect(buffer.readf32(BandZ, CenterOff) > WallInvZ).to.equal(true)
+		end)
+	end)
+
+	describe("Precomputed Time-of-Day Shadows & RenderingRep Ambassador", function()
+		it("precomputes time-of-day shadow bins and updates moved parts via Shadows.Rebuild", function()
+			Shadows.Clear()
+			const Storage = SettingsComponent.CreateStorage(8)
+			const GroundId = SettingsComponent.AllocateEntity(Storage)
+			ComponentLibrary.AddSettingsComponent(GroundId, Storage)
+			ComponentLibrary.SetShapeId(VerticeFile.ShapeToId.Cube, GroundId, Storage)
+			ComponentLibrary.AddPositionComponent(Vector3.new(0, -4, -12), GroundId, Storage)
+			ComponentLibrary.AddSizeComponent(Vector3.new(40, 2, 40), GroundId, Storage)
+			ComponentLibrary.AddDirectionComponent(Vector3.new(1, 0, 0), Vector3.new(0, 1, 0), Vector3.new(0, 0, -1), GroundId, Storage)
+			ComponentLibrary.AddVisualComponent(120, 180, 120, GroundId, Storage)
+
+			const PillarId = SettingsComponent.AllocateEntity(Storage)
+			ComponentLibrary.AddSettingsComponent(PillarId, Storage)
+			ComponentLibrary.SetShapeId(VerticeFile.ShapeToId.Cube, PillarId, Storage)
+			ComponentLibrary.AddPositionComponent(Vector3.new(0, -1, -12), PillarId, Storage)
+			ComponentLibrary.AddSizeComponent(Vector3.new(2, 4, 2), PillarId, Storage)
+			ComponentLibrary.AddDirectionComponent(Vector3.new(1, 0, 0), Vector3.new(0, 1, 0), Vector3.new(0, 0, -1), PillarId, Storage)
+			ComponentLibrary.AddVisualComponent(200, 120, 80, PillarId, Storage)
+
+			const BvhObj = EntityBvh.new(8)
+			EntityBvh.Update(BvhObj, Storage, 2)
+			const PrecomputedCount = Shadows.Precompute(BvhObj, Storage, 2)
+			expect(PrecomputedCount >= 1).to.equal(true)
+
+			ComponentLibrary.AddPositionComponent(Vector3.new(2, -1, -12), PillarId, Storage)
+			EntityBvh.Update(BvhObj, Storage, 2)
+			const RebuiltCount = Shadows.Rebuild(BvhObj, Storage, { PillarId })
+			expect(RebuiltCount).to.equal(1)
+
+			const Cam = buildTestCameraFrame(128, 128)
+			const RawVisible = EntityBvh.Cull(BvhObj, Cam)
+			const Scratch, Out = createStageBuffers(128, 128)
+			Shadows.Stage(BvhObj, Storage, RawVisible, Cam, Scratch, Out)
+			expect(Out.UntexCount > 0).to.equal(true)
+			expect(type(RenderingRep.OrganizeForParallelism)).to.equal("function")
+			Shadows.Clear()
+		end)
+
+		it("exposes planar caster and illumination math through ShadowsMath", function()
+			const ShadowsMathModule = RenderFolder:WaitForChild("Shadows"):FindFirstChild("ShadowsMath") :: ModuleScript?
+			expect(ShadowsMathModule ~= nil).to.equal(true)
+			if not ShadowsMathModule then
+				return
+			end
+
+			const ShadowsMath = require(ShadowsMathModule)
+			const IdentityDir = buffer.create(36)
+			buffer.writef32(IdentityDir, 0, 1)
+			buffer.writef32(IdentityDir, 16, 1)
+			buffer.writef32(IdentityDir, 32, 1)
+
+			expect(ShadowsMath.IsValidCasterExtent(2, 4, 2, IdentityDir, 0)).to.equal(true)
+			expect(ShadowsMath.IsValidCasterExtent(2, 0.5, 2, IdentityDir, 0)).to.equal(false)
+			expect(ShadowsMath.IsValidCasterExtent(200, 4, 2, IdentityDir, 0)).to.equal(false)
+
+			const IllumLow = ShadowsMath.ComputeIllumination(0.1) :: number
+			const IllumHigh = ShadowsMath.ComputeIllumination(1.0) :: number
+			expect(IllumHigh > IllumLow).to.equal(true)
+
+			const Storage = SettingsComponent.CreateStorage(4)
+			const Id = SettingsComponent.AllocateEntity(Storage)
+			ComponentLibrary.AddSettingsComponent(Id, Storage)
+			ComponentLibrary.AddPositionComponent(Vector3.new(0, 0, -10), Id, Storage)
+			ComponentLibrary.AddSizeComponent(Vector3.new(2, 4, 2), Id, Storage)
+			ComponentLibrary.AddDirectionComponent(
+				Vector3.new(1, 0, 0),
+				Vector3.new(0, 1, 0),
+				Vector3.new(0, 0, -1),
+				Id,
+				Storage
+			)
+			const BvhObj = EntityBvh.new(4)
+			EntityBvh.Update(BvhObj, Storage, 1)
+			const VisibleCount = EntityBvh.Cull(BvhObj, buildTestCameraFrame(128, 128))
+			const Casters = table.create(4, 0)
+			const CasterCount = ShadowsMath.CollectVisibleCasters(
+				BvhObj, Storage, VisibleCount, vector.zero, Casters, 4
+			)
+			expect(CasterCount).to.equal(1)
+			expect(Casters[1]).to.equal(Id - 1)
+		end)
+	end)
+
+	describe("ParallelWorkerHelper", function()
+		it("allocates, prepares, packs, and pools worker buffers cleanly", function()
+			const WorkerFolder = RenderFolder:WaitForChild("Worker")
+			const HelperModule = WorkerFolder:FindFirstChild("ParallelWorkerHelper") :: ModuleScript?
+			expect(HelperModule ~= nil).to.equal(true)
+			if not HelperModule then
+				return
+			end
+
+			const ParallelWorkerHelper = require(HelperModule)
+			const State = ParallelWorkerHelper.CreateState()
+			expect(State.StageBuffersAllocated).to.equal(false)
+
+			const EmptySlice = buffer.create(12)
+			ParallelWorkerHelper.PrepareStageInput(
+				State, EmptySlice, EmptySlice, EmptySlice, EmptySlice, EmptySlice, 1, 64
+			)
+			expect(State.StageBuffersAllocated).to.equal(true)
+			expect(State.SliceCtx.Count).to.equal(1)
+			expect(buffer.len(State.StageRowWorkDiff) >= 65 * 4).to.equal(true)
+
+			buffer.writei32(State.StageRowWorkDiff, 0, 42)
+			const UntexOut, UntexBoundsOut, TexOut, TexBoundsOut, DiffOut =
+				ParallelWorkerHelper.PackStageOutput(State, 0, 0, 65 * 4)
+			expect(buffer.len(UntexOut)).to.equal(0)
+			expect(buffer.len(UntexBoundsOut)).to.equal(0)
+			expect(buffer.len(TexOut)).to.equal(0)
+			expect(buffer.len(TexBoundsOut)).to.equal(0)
+			expect(buffer.readi32(DiffOut, 0)).to.equal(42)
+
+			const BandA, BandZA = ParallelWorkerHelper.AcquireBandBuffers(State, 256, false)
+			const BandB, BandZB = ParallelWorkerHelper.AcquireBandBuffers(State, 256, true)
+			expect(BandA).to.equal(BandB)
+			expect(BandZA).to.equal(nil)
+			expect(BandZB ~= nil).to.equal(true)
 		end)
 	end)
 end

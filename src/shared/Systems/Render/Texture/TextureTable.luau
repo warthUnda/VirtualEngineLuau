@@ -60,19 +60,6 @@ function TextureTable.NormalizeUrl(RawUrl: string): string
 	return (string.match(RawUrl, "^%s*(.-)%s*$") or "") :: string
 end
 
-function TextureTable.ResetEntries()
-	table.clear(TextureTable.Entries)
-	table.clear(TextureTable.IdToName)
-	table.clear(TextureTable.NameToId)
-	table.clear(TextureTable.IdToUrl)
-	table.clear(TextureTable.UrlToId)
-	table.clear(TextureTable.CachedBuffers)
-	table.clear(BufferToId)
-	NextDynamicId = 1
-	registerBuiltInTextures()
-	CacheVersion += 1
-end
-
 local function allocateNextId(): number
 	while NextDynamicId < STUDS_TEXTURE_ID and TextureTable.Entries[NextDynamicId] ~= nil do
 		NextDynamicId += 1
@@ -93,9 +80,6 @@ end
 	@return number
 ]=]
 function TextureTable.RegisterBuffer(RawBuffer: buffer, TextureName: string?): number
-	if typeof(RawBuffer) ~= "buffer" then
-		return 0
-	end
 	const Existing = BufferToId[RawBuffer]
 	if Existing and TextureTable.CachedBuffers[Existing] ~= nil then
 		return Existing
@@ -170,18 +154,8 @@ function TextureTable.RegisterEntryWithId(
 	RawUrl: string,
 	TextureName: string?
 ): (buffer?, boolean)
-	if
-		type(TextureId) ~= "number"
-		or TextureId ~= TextureId
-		or TextureId < 1
-		or TextureId > MAX_TEXTURE_ID
-		or TextureId % 1 ~= 0
-		or type(RawUrl) ~= "string"
-	then
+	if TextureId ~= TextureId or TextureId < 1 or TextureId > MAX_TEXTURE_ID or TextureId % 1 ~= 0 then
 		return nil, false
-	end
-	if TextureName ~= nil and type(TextureName) ~= "string" then
-		TextureName = nil
 	end
 
 	const NormalizedUrl = TextureTable.NormalizeUrl(RawUrl)
@@ -244,19 +218,6 @@ function TextureTable.ExportEntries(): { TextureEntry }
 		return A.Id < B.Id
 	end)
 	return Exported
-end
-
-function TextureTable.GetRegisteredIds(): { number }
-	const Ids = {} :: { number }
-	for TextureId in pairs(TextureTable.IdToName) do
-		table.insert(Ids, TextureId)
-	end
-	table.sort(Ids)
-	return Ids
-end
-
-function TextureTable.TranslateIdToName(TextureId: number): string
-	return TextureTable.IdToName[TextureId] or ""
 end
 
 function TextureTable.TranslateNameToId(TextureName: string): number

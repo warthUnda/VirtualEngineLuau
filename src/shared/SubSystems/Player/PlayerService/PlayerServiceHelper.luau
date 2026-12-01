@@ -16,7 +16,7 @@ const PlayerConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
 const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
-const VerticeFile = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("VerticeFile"))
+const VerticeFile = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Geometry"):WaitForChild("Vertice"):WaitForChild("VerticeFile"))
 
 const DEFAULT_SPAWN = PlayerConfig.PlayerDefaultSpawnPosition :: Vector3
 const DEFAULT_COLOR = PlayerConfig.PlayerDefaultColor :: Color3

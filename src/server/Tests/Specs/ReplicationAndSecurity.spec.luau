@@ -20,7 +20,7 @@ const SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"))
 const ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 const OopLinker = require(SubSystemsFolder:WaitForChild("OopLinker"))
 const ReplicationCodec = require(SystemsFolder:WaitForChild("Replication"):WaitForChild("ReplicationCodec"))
-const ViewObserverCodec = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("ViewObserverCodec"))
+const ViewObserverCodec = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Culling"):WaitForChild("ViewObserverCodec"))
 const PlayerService = require(SubSystemsFolder:WaitForChild("Player"):WaitForChild("PlayerService"))
 const InputValidator = require(ServerFolder:WaitForChild("InputValidator"))
 

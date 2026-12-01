@@ -1,14 +1,27 @@
 # Render System (`src/shared/Systems/Render/`)
 
-## Pipeline Stages
+## Classification & Domain Terminology
+- **Domain:** Software Tile Rasterizer & Scene Rendering Pipeline
+- **Subsystem:** `Shared.Systems.Render`
+- **Architecture:** Separation-of-Concerns Domain Folders + Single-Function `Renderer.DrawFrame` Pipeline + ControllerTheory Parallel Ambassador
 
-1. **SAH Frustum Culling & Virtual Subdivision (`Core/EntityBvh.luau`, `Core/ViewCulling.luau`)**:
-   - Incremental SAH BVH frustum query (`EntityBvh.Cull`) preserves `CullBvh.Visible` for `Shadows.Stage`.
-   - `ViewCulling.PackFrontToBack` filters behind-dominant-occluder entities, virtually subdivides camera-spanning `Plane` surfaces (`<= 16`), and sorts front-to-back (`1/Z` early-Z maximize).
-2. **Dual-Stream Geometry & Shadow Staging (`Controller/RenderEntityStageHelper.luau`, `Controller/RenderCubeStageHelper.luau`, `Controller/Shadows.luau`)**:
-   - Dedicated inline cube fast-path (`IsIdentityAxis` view-column shortcut, Cohen-Sutherland 6-plane outcode trivial-accept/reject, sub-pixel screen cull).
-   - Emits `32B` untextured and `64B` perspective-correct textured triangle streams, colored by `Night.luau` RGB directional/ambient lighting.
-3. **Parallel Billboard Sprite Staging (`QuadRenderer.luau`, `QuadRendererHelper.luau`)**:
-   - Projects visible `SpriteGameObject` instances into sorted `56B` flat-buffer records and contributes scanline costs into `RowWorkDiff` so sky-skip dirty tracking never leaves sprite trails.
-4. **Adaptive Band Partitioning & Parallel Tile Rasterization (`Controller/WorkerPartitionHelper.luau`, `Core/TileRasterizerMath.luau`, `Worker/ParallelWorker.client.luau`)**:
-   - `32x32` tile binning with trivial-accept interior 4-pixel unrolled inner loops, `8x8` affine UV sub-spans, `32x32` Z-order Morton mipmaps, transparent sky clear (`PACKED_CLEAR_COLOR = 0`), parallel Y-band sprite depth-testing, and direct per-worker `EditableImage:WritePixelsBuffer` uploads (zero 8 MB main-thread pixel/Z copy).
+## Domain Folders (`init.luau` Entrypoints)
+- **`RenderingRep.luau`**: `ControllerTheory` representative mapping `Renderer` budget score to resolution scale and organizing parallel worker stage & band balance (`OrganizeForParallelism`, `UpdateStageBalance`, `UpdateParallelBalance`).
+- **`Renderer/`** (`init.luau`, `RendererLifecycleHelper.luau`, `RendererStateHelper.luau`, `RendererCallbackHelper.luau`): Single-function `Renderer.DrawFrame` pipeline (`init.luau`), instance lifecycle (`New`, `Init`, `Destroy`), state preallocation, main-thread shadow overlap during `Actor` staging (`ParallelStageEntityThreshold = 96`), and active-row-bounded parallel worker callbacks (`OnStageChunkReturned`, `OnBandReturned`).
+- **`Culling/`** (`init.luau`, `Bvh.luau`, `BvhBuildHelper.luau`, `BvhQueryHelper.luau`, `EntityBvh.luau`, `ViewCulling.luau`, `ViewCullingHelper.luau`, `ViewSortHelper.luau`, `ViewObserverCodec.luau`): Leaf-ordered SAH BVH construction/refitting, $O(1)$ `MutationRevision`/`VersionBuffer`-gated `EntityBvh.Update`, frustum culling with straddling-leaf item filtering, zero-copy front-to-back indexed preparation (`PrepareFrontToBack`) with deferred tie-break ID loads in `ViewSortHelper`, virtual plane/cube subdivision, and observer codec.
+- **`Geometry/`** (`init.luau`, `RenderMath.luau`, `Polygon/` [`ClipPolygonHelper.luau`, `PolygonMath.luau`], `RenderStage/` [`RenderEntityStageHelper.luau`, `RenderCubeStageHelper.luau`, `RenderShapeStageHelper.luau`, `RenderEmitHelper.luau`], `Vertice/` [`VerticeFile.luau`, `VerticeFileHelper.luau`]): Flat-buffer (`12B` vertex / `40B` face) procedural shape meshes, SIMD `vector.abs` extents, lazy cube corner evaluation, per-frame precomputed identity-axis cube face lighting (`SyncIdentityCubeLight`), lazy 64-bit bitmask `1/Z` shape projection, clipping, zero-copy indexed staging (`StageIndexedEntities`), and dual-stream (`32B` untextured / `64B` textured) triangle & inlined quad emission.
+- **`Shadows/`** (`init.luau`, `ShadowsMath.luau`, `ShadowsPrecomputeHelper.luau`, `ShadowsHullHelper.luau`, `ShadowsRayHelper.luau`): `NightConfig`-driven precomputed time-of-day planar shadows (`Precompute`, scene-storage-isolated `Stage`, `VersionBuffer`-accelerated `Rebuild` for moved parts, and 6-plane guard-band frustum early-out with deferred color packing).
+- **`QuadRenderer/`** (`init.luau`, `QuadRendererHelper.luau`): Deterministic `OopList.SharedPool` billboard sprite staging (`StageSpritesToBuffer` with early near/far depth rejection before texture lookups), gateway-only per-band overlap filtering, and incremental `VStep` + 8.8 fixed-point depth-tested Y-band compositing (`RasterizeSpriteBand`).
+- **`Texture/`** (`init.luau`, `TextureTable.luau`, `TextureTableHelper.luau`): Texture cache registry and per-frame worker resource broadcasting (`SyncForFrame`).
+- **`Rasterizer/`** (`init.luau`, `BufferHelper.luau`, `TileRasterizerMath.luau`, `TileBinningHelper.luau`, `TileEdgeHelper.luau`, `TileEntryEvalHelper.luau`, `TileKernelHelper.luau`, `TileTextureCache.luau`, `TileTextureShader.luau`, `RenderWorkerGateway.luau`, `WorkerPartitionHelper.luau`, `WorkerScatterHelper.luau`): Parallel Luau Actor tile-band dispatch (`ExecuteParallel`), inline `u32` entity-slice gathering, `u16` worker range-tag scatter, 2-way set-associative pre-shaded texture cache with texture-seed hash dispersion and 4x-unrolled RGB shading, `32`/`16`-pixel tile-aligned perspective/affine spans, direct-to-band `FullCover` solid & textured tile writes, synchronous fallback (`ExecuteSync`), and empty-scene clears (`ClearEmpty`).
+- **`Worker/`** (`ParallelWorker.client.luau`, `ParallelWorkerHelper.luau`): Parallel Luau `Actor` worker script (staging/rasterization work & message bindings) and active-row diff / band buffer pool helper.
+
+## Architectural Mechanisms (Pipeline Chain)
+1. **Pipeline Entry**: `RendererLifecycleHelper.New` / `Init` -> `Renderer.DrawFrame`.
+2. **Viewport, Camera & Lighting Sync**: `BufferHelper.SyncViewportAndScale`, `RenderMath.SyncCameraFrame`, and `Night.WriteLight`.
+3. **Culling**: `Culling.Execute` updates `EntityBvh` ($O(1)$ `"Clean"` skip when `MutationRevision` is unchanged), frustum-culls, and prepares front-to-back `SortedIds` + `SubScratch` without copying `Obj.Packed`.
+4. **Billboard Sprites**: `QuadRenderer:StageSpritesToBuffer` projects visible sprites from `OopList.SharedPool` and writes scanline costs into `RowWorkDiff`.
+5. **Empty / Sync Short-Circuits**: `Rasterizer.ClearEmpty` or `Geometry.Stage` (`StageIndexedEntities`) -> `Rasterizer.ExecuteSync`.
+6. **Parallel Staging + Main-Thread Shadow Overlap**: `Texture.SyncForFrame` -> `Geometry.DispatchParallelStage` gathers per-worker slices directly from `Storage` using generalized front-weighted chunks while the main thread concurrently stages contact shadows via `Shadows.Stage`.
+7. **ControllerTheory Ambassador (`RenderingRep.OrganizeForParallelism`)**: Adaptive tile-aligned Y-band partitioning over bounded `MinRow..MaxRow` diffs and `u16`-tagged per-worker triangle chunk scatter.
+8. **Parallel Luau Rasterization (`Rasterizer.ExecuteParallel`)**: Dispatches organized slices + band-overlapping sprites to `ParallelWorker` `Actor`s, then updates adaptive weights via `RenderingRep.UpdateParallelBalance` in `RendererCallbackHelper.OnBandReturned`.

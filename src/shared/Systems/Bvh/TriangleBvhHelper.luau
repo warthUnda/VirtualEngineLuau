@@ -15,7 +15,7 @@ const BvhConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("Bv
 const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
-const VerticeFile = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Core"):WaitForChild("VerticeFile"))
+const VerticeFile = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Geometry"):WaitForChild("Vertice"):WaitForChild("VerticeFile"))
 const TriangleBvhRaycastHelper = require(script.Parent:WaitForChild("TriangleBvhRaycastHelper"))
 
 const MAX_TRIS_PER_LEAF = math.max(1, BvhConfigs.MaxTrisPerLeaf :: number) :: number

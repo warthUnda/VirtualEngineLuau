@@ -1,4 +1,6 @@
 --!strict
+--!native
+--!optimize 2
 
 -- Sun
 -- draws the sun and checks how much of it the camera can actually see.
@@ -50,6 +52,11 @@ const GLARE_STRENGTH = 0.35 -- max screen wash when looking straight at an unblo
 
 export type Storage = SkyOcclusion.Storage
 
+const SUN_TAN_RADIUS = math.tan(SUN_ANGULAR_RADIUS) :: number
+const DAY_TINT_HIGH = Color3.fromRGB(255, 246, 225)
+const DAY_TINT_LOW = Color3.fromRGB(255, 140, 60)
+const WHITE_COLOR = Color3.new(1, 1, 1)
+
 -- Variables --
 local Gui: ScreenGui? = nil
 local Disc: ImageLabel? = nil
@@ -57,7 +64,18 @@ local Bloom: ImageLabel? = nil
 local Glow: ImageLabel? = nil
 local Glare: Frame? = nil
 const GhostLabels: { ImageLabel } = {}
-local Visibility = 1
+local Visibility = 1 :: number
+local LastVisible: boolean? = nil
+local LastClock = -1 :: number
+local CachedSunWorld = Vector3.yAxis
+local CachedDayFactor = 1 :: number
+local CachedWarmth = 0 :: number
+local LastSunX, LastSunY = -1e9 :: number, -1e9 :: number
+local LastDiameter, LastSizeY = -1 :: number, -1 :: number
+local LastColorWarmth = -1 :: number
+local LastStrength = -1 :: number
+local LastGhostFactor = -1 :: number
+local LastGlareAlpha = -1 :: number
 
 local Sun = {}
 
@@ -113,18 +131,14 @@ local function makeImage(Name: string, Texture: Content, Color: Color3, ZIndex: 
 end
 
 local function setVisible(Value: boolean)
-	if Disc then
-		Disc.Visible = Value
+	if LastVisible == Value then
+		return
 	end
-	if Bloom then
-		Bloom.Visible = Value
-	end
-	if Glow then
-		Glow.Visible = Value
-	end
-	if Glare then
-		Glare.Visible = Value
-	end
+	LastVisible = Value
+	if Disc then Disc.Visible = Value end
+	if Bloom then Bloom.Visible = Value end
+	if Glow then Glow.Visible = Value end
+	if Glare then Glare.Visible = Value end
 	for _, Ghost in GhostLabels do
 		Ghost.Visible = Value
 	end
@@ -184,6 +198,9 @@ function Sun.Initialize()
 	GlareFrame.Visible = false
 	GlareFrame.Parent = RenderGui
 	Glare = GlareFrame
+	RenderGui.Destroying:Connect(function()
+		Gui, Disc, Bloom, Glow, Glare, LastVisible = nil, nil, nil, nil, nil, nil
+	end)
 end
 
 --[=[
@@ -194,96 +211,121 @@ end
 function Sun.Step(dt: number, RendererInstance: SkyOcclusion.RendererLike, Storage: Storage, EntityCount: number)
 	SkyOcclusion.Update(RendererInstance, Storage, EntityCount)
 
-	const Camera = workspace.CurrentCamera
 	const ActiveGui, ActiveDisc, ActiveBloom, ActiveGlow, ActiveGlare = Gui, Disc, Bloom, Glow, Glare
-	if
-		Camera == nil
-		or ActiveGui == nil
-		or ActiveDisc == nil
-		or ActiveBloom == nil
-		or ActiveGlow == nil
-		or ActiveGlare == nil
-		or ActiveDisc.Parent == nil
-	then
+	if ActiveGui == nil or ActiveDisc == nil or ActiveBloom == nil or ActiveGlow == nil or ActiveGlare == nil then
 		return
 	end
 
-	-- where the sun is right now (points toward it), straight from Lighting.ClockTime
-	const SunWorld = Lighting:GetSunDirection()
-	const ElevationDeg = math.deg(math.asin(math.clamp(SunWorld.Y, -1, 1)))
-
-	-- below the horizon: nothing to draw or test
-	const DayFactor = smooth((ElevationDeg - SET_FADE_END) / (SET_FADE_START - SET_FADE_END))
+	const Clock = Lighting.ClockTime :: number
+	if Clock ~= LastClock then
+		LastClock = Clock
+		CachedSunWorld = Lighting:GetSunDirection()
+		const ElevationDeg = math.deg(math.asin(math.clamp(CachedSunWorld.Y, -1, 1))) :: number
+		CachedDayFactor = smooth((ElevationDeg - SET_FADE_END) / (SET_FADE_START - SET_FADE_END))
+		CachedWarmth = math.clamp(1 - ElevationDeg / 45, 0, 1) ^ 1.5
+	end
+	const DayFactor = CachedDayFactor :: number
 	if DayFactor <= 0 then
 		setVisible(false)
 		return
 	end
 
-	const CamCF = Camera.CFrame
-	const X = SunWorld:Dot(CamCF.RightVector)
-	const Y = SunWorld:Dot(CamCF.UpVector)
-	const Z = SunWorld:Dot(CamCF.LookVector) -- also how closely we're looking at the sun
+	const SunWorld = CachedSunWorld
+	const CamFrame = (RendererInstance :: any).CameraFrame
+	local X: number, Y: number, Z: number, FocalFrac: number
+	if CamFrame ~= nil and CamFrame.Height ~= nil and CamFrame.Height > 0 then
+		const SunV = vector.create(SunWorld.X, SunWorld.Y, SunWorld.Z)
+		X = vector.dot(SunV, CamFrame.Right)
+		Y = vector.dot(SunV, CamFrame.Up)
+		Z = vector.dot(SunV, CamFrame.Look)
+		FocalFrac = CamFrame.FocalLength / CamFrame.Height
+	else
+		const Camera = workspace.CurrentCamera
+		if Camera == nil then
+			return
+		end
+		const CamCF = Camera.CFrame
+		X, Y, Z = SunWorld:Dot(CamCF.RightVector), SunWorld:Dot(CamCF.UpVector), SunWorld:Dot(CamCF.LookVector)
+		FocalFrac = 0.5 / math.tan(math.rad(Camera.FieldOfView) * 0.5)
+	end
 
-	-- sun is behind the camera, nothing to draw or test
 	if Z <= 0.02 then
 		setVisible(false)
 		return
 	end
 
-	-- how much of the disc can the camera see? ease toward it so it fades instead of popping
-	const Target = SkyOcclusion.GetClearFraction(SunWorld, SUN_ANGULAR_RADIUS)
+	const Target = SkyOcclusion.GetClearFraction(SunWorld, SUN_ANGULAR_RADIUS) :: number
 	Visibility += (Target - Visibility) * (1 - math.exp(-FADE_SPEED * dt))
-	const Strength = Visibility * DayFactor
+	const Strength = Visibility * DayFactor :: number
 
-	-- white-ish overhead, orange near the horizon
-	const Warmth = math.clamp(1 - ElevationDeg / 45, 0, 1) ^ 1.5
-	const Tint = Color3.fromRGB(255, 246, 225):Lerp(Color3.fromRGB(255, 140, 60), Warmth)
-	const CoreColor = Tint:Lerp(Color3.new(1, 1, 1), 0.75)
-
-	-- same projection Sky uses: focal length in screen heights, vertical FOV
 	const Size = ActiveGui.AbsoluteSize
-	const FocalFrac = 0.5 / math.tan(math.rad(Camera.FieldOfView) * 0.5)
 	const ScreenCX, ScreenCY = Size.X * 0.5, Size.Y * 0.5
-	const SunX = ScreenCX + (X / Z) * FocalFrac * Size.Y
-	const SunY = ScreenCY - (Y / Z) * FocalFrac * Size.Y
-	const Diameter = math.max(2, 2 * math.tan(SUN_ANGULAR_RADIUS) * FocalFrac * Size.Y)
+	const InvZ = 1 / Z :: number
+	const SunX = ScreenCX + (X * InvZ) * FocalFrac * Size.Y :: number
+	const SunY = ScreenCY - (Y * InvZ) * FocalFrac * Size.Y :: number
+	const Diameter = math.max(2, 2 * SUN_TAN_RADIUS * FocalFrac * Size.Y) :: number
 
 	setVisible(true)
-	const SunPos = UDim2.fromOffset(SunX, SunY)
 
-	-- the disc used to rely on sitting behind the viewport. now it also fades with Strength, so
-	-- if the sun is blocked it goes fully transparent no matter what is drawn on top of it
-	ActiveDisc.Position = SunPos
-	ActiveDisc.Size = UDim2.fromOffset(Diameter, Diameter)
-	ActiveDisc.ImageColor3 = CoreColor
-	ActiveDisc.ImageTransparency = 1 - Strength
-
-	ActiveBloom.Position = SunPos
-	ActiveBloom.Size = UDim2.fromOffset(Diameter * BLOOM_SCALE, Diameter * BLOOM_SCALE)
-	ActiveBloom.ImageColor3 = CoreColor
-	ActiveBloom.ImageTransparency = 1 - BLOOM_STRENGTH * Strength
-
-	ActiveGlow.Position = SunPos
-	ActiveGlow.Size = UDim2.fromOffset(Diameter * GLOW_SCALE, Diameter * GLOW_SCALE)
-	ActiveGlow.ImageColor3 = Tint
-	ActiveGlow.ImageTransparency = 1 - GLOW_STRENGTH * Strength
-
-	-- ghosts: weak when the sun is dead centre (they'd stack up) and when it's far off screen
-	const OffX, OffY = SunX - ScreenCX, SunY - ScreenCY
-	const FromCentre = math.sqrt(OffX * OffX + OffY * OffY) / Size.Y
-	const FlareAmount = math.clamp(FromCentre / 0.2, 0, 1) * math.clamp((1.5 - FromCentre) / 0.5, 0, 1)
-	for I, Label in GhostLabels do
-		const Ghost = Ghosts[I]
-		const GhostSize = Ghost.Size * Size.Y
-		Label.Position = UDim2.fromOffset(ScreenCX + OffX * Ghost.Along, ScreenCY + OffY * Ghost.Along)
-		Label.Size = UDim2.fromOffset(GhostSize, GhostSize)
-		Label.ImageTransparency = 1 - Ghost.Strength * Strength * FlareAmount
+	if math.abs(SunX - LastSunX) > 0.25 or math.abs(SunY - LastSunY) > 0.25 then
+		LastSunX, LastSunY = SunX, SunY
+		const SunPos = UDim2.fromOffset(SunX, SunY)
+		ActiveDisc.Position = SunPos
+		ActiveBloom.Position = SunPos
+		ActiveGlow.Position = SunPos
+		const OffX, OffY = SunX - ScreenCX, SunY - ScreenCY
+		for I, Label in GhostLabels do
+			const Along = Ghosts[I].Along
+			Label.Position = UDim2.fromOffset(ScreenCX + OffX * Along, ScreenCY + OffY * Along)
+		end
 	end
 
-	-- glare: only when looking within ~30 degrees of the sun, ramps up quadratically toward it
-	const Alignment = math.clamp((Z - 0.85) / 0.15, 0, 1)
-	ActiveGlare.BackgroundColor3 = Tint:Lerp(Color3.new(1, 1, 1), 0.5)
-	ActiveGlare.BackgroundTransparency = 1 - GLARE_STRENGTH * Alignment * Alignment * Strength
+	if math.abs(Diameter - LastDiameter) > 0.25 or math.abs(Size.Y - LastSizeY) > 0.25 then
+		LastDiameter, LastSizeY = Diameter, Size.Y
+		ActiveDisc.Size = UDim2.fromOffset(Diameter, Diameter)
+		ActiveBloom.Size = UDim2.fromOffset(Diameter * BLOOM_SCALE, Diameter * BLOOM_SCALE)
+		ActiveGlow.Size = UDim2.fromOffset(Diameter * GLOW_SCALE, Diameter * GLOW_SCALE)
+		for I, Label in GhostLabels do
+			const GhostSize = Ghosts[I].Size * Size.Y
+			Label.Size = UDim2.fromOffset(GhostSize, GhostSize)
+		end
+	end
+
+	const Warmth = CachedWarmth :: number
+	if math.abs(Warmth - LastColorWarmth) > 1e-3 then
+		LastColorWarmth = Warmth
+		const Tint = DAY_TINT_HIGH:Lerp(DAY_TINT_LOW, Warmth)
+		const CoreColor = Tint:Lerp(WHITE_COLOR, 0.75)
+		ActiveDisc.ImageColor3 = CoreColor
+		ActiveBloom.ImageColor3 = CoreColor
+		ActiveGlow.ImageColor3 = Tint
+		ActiveGlare.BackgroundColor3 = Tint:Lerp(WHITE_COLOR, 0.5)
+	end
+
+	if math.abs(Strength - LastStrength) > 1e-3 then
+		LastStrength = Strength
+		ActiveDisc.ImageTransparency = 1 - Strength
+		ActiveBloom.ImageTransparency = 1 - BLOOM_STRENGTH * Strength
+		ActiveGlow.ImageTransparency = 1 - GLOW_STRENGTH * Strength
+	end
+
+	const OffX, OffY = SunX - ScreenCX, SunY - ScreenCY
+	const FromCentre = math.sqrt(OffX * OffX + OffY * OffY) / Size.Y :: number
+	const FlareAmount = math.clamp(FromCentre / 0.2, 0, 1) * math.clamp((1.5 - FromCentre) / 0.5, 0, 1) :: number
+	const GhostFactor = Strength * FlareAmount :: number
+	if math.abs(GhostFactor - LastGhostFactor) > 1e-3 then
+		LastGhostFactor = GhostFactor
+		for I, Label in GhostLabels do
+			Label.ImageTransparency = 1 - Ghosts[I].Strength * GhostFactor
+		end
+	end
+
+	const Alignment = math.clamp((Z - 0.85) / 0.15, 0, 1) :: number
+	const GlareAlpha = GLARE_STRENGTH * Alignment * Alignment * Strength :: number
+	if math.abs(GlareAlpha - LastGlareAlpha) > 1e-3 then
+		LastGlareAlpha = GlareAlpha
+		ActiveGlare.BackgroundTransparency = 1 - GlareAlpha
+	end
 end
 
 return Sun

@@ -77,12 +77,7 @@ function TextureTableHelper.ResampleTextureBuffer(
 ): buffer
 	const SafeTargetSize = math.max(1, math.floor(TargetSize)) :: number
 	const DestBuffer = buffer.create(SafeTargetSize * SafeTargetSize * 4) :: buffer
-	if
-		typeof(SourceBuffer) ~= "buffer"
-		or SourceWidth <= 0
-		or SourceHeight <= 0
-		or buffer.len(SourceBuffer) < SourceWidth * SourceHeight * 4
-	then
+	if SourceWidth <= 0 or SourceHeight <= 0 or buffer.len(SourceBuffer) < SourceWidth * SourceHeight * 4 then
 		return DestBuffer
 	end
 	if SourceWidth == SafeTargetSize and SourceHeight == SafeTargetSize then

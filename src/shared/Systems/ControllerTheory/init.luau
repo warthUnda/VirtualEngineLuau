@@ -14,7 +14,7 @@ const ControllerRepsFolder = script:WaitForChild("ControllerReps")
 
 const ControllerTheoryMath = require(CoreFolder:WaitForChild("ControllerTheoryMath"))
 const ResourceController = require(ControllerFolder:WaitForChild("ResourceController"))
-const RenderingRep = require(ControllerRepsFolder:WaitForChild("RenderingRep"))
+const RenderingRep = require(script.Parent:WaitForChild("Render"):WaitForChild("RenderingRep"))
 const AtmosphereShadowRep = require(ControllerRepsFolder:WaitForChild("AtmosphereShadowRep"))
 
 local ControllerTheory = {

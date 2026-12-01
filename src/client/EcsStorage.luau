@@ -5,7 +5,7 @@
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Libraries --
+-- Imports --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
@@ -14,7 +14,7 @@ const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChi
 const GoodSignal = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("GoodSignal"))
 const EcsStorageHelper = require(script.Parent:WaitForChild("EcsStorageHelper"))
 
--- Configs --
+-- Settings --
 const MAX_ENTITIES = EcsConfigs.MaxEntities :: number
 const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
 const VISUAL_STRIDE = EcsConfigs.VisualStride :: number
@@ -34,7 +34,6 @@ local ActiveCount = 0 :: number
 local FreeCount = 0 :: number
 local HasWarnedFull = false :: boolean
 
--- Buffers
 const SettingsBuffer = buffer.create(SETTINGS_STRIDE * MAX_ENTITIES)
 const VisualBuffer = buffer.create(VISUAL_STRIDE * MAX_ENTITIES)
 const PositionBuffer = buffer.create(POSITION_STRIDE * MAX_ENTITIES)
@@ -46,12 +45,10 @@ const DirtyFlagsBuffer = buffer.create(MAX_ENTITIES)
 const VersionBuffer = buffer.create(MAX_ENTITIES * 4)
 const FreeSlotsBuffer = buffer.create(MAX_ENTITIES * 4)
 
--- Tables --
 const Generations = table.create(MAX_ENTITIES, 1) :: { number }
 const IdToPart = {} :: { [number]: BasePart }
 const PartToId = {} :: { [BasePart]: number }
 const PartConnections = {} :: { [BasePart]: RBXScriptConnection }
-const MovingParts = {} :: { { Part: BasePart, Id: number } }
 
 const EcsStorageTable: EcsTypes.EcsStorageTable = {
 	Settings = SettingsBuffer,
@@ -67,6 +64,7 @@ const EcsStorageTable: EcsTypes.EcsStorageTable = {
 	FreeCount = 0,
 	EntityCount = 0,
 	ActiveEntityCount = 0,
+	MutationRevision = 0,
 	OopLinker = nil,
 }
 
@@ -74,10 +72,6 @@ local EcsModule = {}
 EcsModule.EntityFreed = GoodSignal.new()
 
 -- Functions --
-
--- ============================================================================
--- 1. PART REGISTRATION & REMOVAL
--- ============================================================================
 
 local function freePartSlot(Part: BasePart)
 	const Id = PartToId[Part]
@@ -93,6 +87,7 @@ local function freePartSlot(Part: BasePart)
 		PartConnections[Part] = nil
 	end
 
+	EcsStorageHelper.UntrackMovingPart(Id)
 	PartToId[Part] = nil
 	IdToPart[Id] = nil
 
@@ -110,7 +105,7 @@ local function freePartSlot(Part: BasePart)
 	EcsStorageTable.ActiveEntityCount = ActiveCount
 end
 
-local function registerPartInternal(Descendant: Instance): boolean
+local function registerPartInternal(Descendant: Instance, AllowInitialSleep: boolean): boolean
 	if Descendant:IsA("Terrain") or not Descendant:IsA("BasePart") then
 		return false
 	end
@@ -142,25 +137,26 @@ local function registerPartInternal(Descendant: Instance): boolean
 
 	PartToId[Descendant] = Id
 	IdToPart[Id] = Descendant
+	PartConnections[Descendant] = Descendant.AncestryChanged:Connect(function(_, NewParent: Instance?)
+		if NewParent == nil then
+			freePartSlot(Descendant)
+		end
+	end)
 	ActiveCount += 1
 
 	const Color = Descendant.Color
-	const R = math.round(Color.R * 255)
-	const G = math.round(Color.G * 255)
-	const B = math.round(Color.B * 255)
+	const R, G, B = math.round(Color.R * 255), math.round(Color.G * 255), math.round(Color.B * 255)
 	const Alpha = math.round((1 - math.clamp(Descendant.Transparency, 0, 1)) * 255)
-	const ShapeId: number, ShapeSize: Vector3, ShapeRight: Vector3, ShapeUp: Vector3, ShapeLook: Vector3 =
+	const ShapeId: number, ShapeSize: Vector3, BasisMode: number, InitialPos: Vector3, InitialOri: Vector3 =
 		EcsStorageHelper.GetShapeLayout(Descendant)
 	const TextureId = EcsStorageHelper.ResolvePartTextureId(Descendant)
 
 	ComponentLibrary.AddSettingsComponent(Id, EcsStorageTable)
 	ComponentLibrary.SetShapeId(ShapeId, Id, EcsStorageTable)
 	ComponentLibrary.SetTextureId(TextureId, Id, EcsStorageTable)
-	ComponentLibrary.AddPositionComponent(Descendant.Position, Id, EcsStorageTable)
-	ComponentLibrary.AddOrientationComponent(Descendant.Orientation, Id, EcsStorageTable)
-	ComponentLibrary.AddDirectionComponent(ShapeRight, ShapeUp, ShapeLook, Id, EcsStorageTable)
 	ComponentLibrary.AddSizeComponent(ShapeSize, Id, EcsStorageTable)
 	ComponentLibrary.AddVisualComponent(R, G, B, Id, EcsStorageTable, Alpha)
+	EcsStorageHelper.WriteTransformBuffers(PositionBuffer, OrientationBuffer, DirectionBuffer, Id, InitialPos, InitialOri, BasisMode)
 
 	buffer.writeu8(ActiveFlagsBuffer, Id - 1, 1)
 	SettingsComponent.MarkDirty(Id, EcsStorageTable)
@@ -169,20 +165,15 @@ local function registerPartInternal(Descendant: Instance): boolean
 	EcsStorageTable.ActiveEntityCount = ActiveCount
 
 	if not Descendant.Anchored then
-		table.insert(MovingParts, { Part = Descendant, Id = Id })
+		EcsStorageHelper.TrackMovingPart(Descendant, Id, BasisMode, InitialPos, InitialOri, AllowInitialSleep)
 	end
-
 	return true
 end
 
--- ============================================================================
--- 2. PUBLIC WORKSPACE & STORAGE API
--- ============================================================================
-
 --[=[
-	Clears client ECS buffers and ingests all visible `BasePart`s from `workspace`.
+	Clears all ECS buffers and populates entities from `workspace:GetDescendants()`.
 
-	@return number -- High-water entity count populated.
+	@return number -- Total entity high-water count registered.
 ]=]
 function EcsModule.PopulateStorageFromWorkspace(): number
 	for Id in IdToPart do
@@ -194,11 +185,9 @@ function EcsModule.PopulateStorageFromWorkspace(): number
 	table.clear(PartConnections)
 	table.clear(PartToId)
 	table.clear(IdToPart)
-	table.clear(MovingParts)
+	EcsStorageHelper.ClearMovingParts(CurrentEntityCount)
 
-	CurrentEntityCount = 0
-	ActiveCount = 0
-	FreeCount = 0
+	CurrentEntityCount, ActiveCount, FreeCount = 0, 0, 0
 	for Id = 1, MAX_ENTITIES do
 		Generations[Id] += 1
 	end
@@ -209,51 +198,35 @@ function EcsModule.PopulateStorageFromWorkspace(): number
 	EcsStorageTable.FreeCount = 0
 	EcsStorageTable.EntityCount = 0
 	EcsStorageTable.ActiveEntityCount = 0
+	EcsStorageTable.MutationRevision = (EcsStorageTable.MutationRevision or 0) + 1
 
 	for _, Descendant: Instance in ipairs(workspace:GetDescendants()) do
-		registerPartInternal(Descendant)
+		registerPartInternal(Descendant, true)
 	end
-
 	return CurrentEntityCount
 end
 
 --[=[
-	Synchronizes unanchored workspace `BasePart` transforms into ECS buffers each frame.
+	Updates unanchored ECS parts using a two-tier hot/sleep native `Vector3` tracker.
 ]=]
 function EcsModule.UpdateMovingParts()
-	for Index = #MovingParts, 1, -1 do
-		const Entry = MovingParts[Index]
-		const Part = Entry.Part
-		if PartToId[Part] ~= Entry.Id then
-			table.remove(MovingParts, Index)
-		elseif Part.Parent == nil then
-			freePartSlot(Part)
-			table.remove(MovingParts, Index)
-		else
-			const _: number, _: Vector3, ShapeRight: Vector3, ShapeUp: Vector3, ShapeLook: Vector3 =
-				EcsStorageHelper.GetShapeLayout(Part)
-			ComponentLibrary.AddPositionComponent(Part.Position, Entry.Id, EcsStorageTable)
-			ComponentLibrary.AddOrientationComponent(Part.Orientation, Entry.Id, EcsStorageTable)
-			ComponentLibrary.AddDirectionComponent(ShapeRight, ShapeUp, ShapeLook, Entry.Id, EcsStorageTable)
-			SettingsComponent.MarkDirty(Entry.Id, EcsStorageTable)
-		end
-	end
+	EcsStorageHelper.StepMovingParts(EcsStorageTable)
 end
 
 --[=[
-	Registers a newly added `Instance` if it is a renderable `BasePart`.
+	Registers a newly added `BasePart` into ECS storage.
 
-	@param Descendant Instance -- Candidate instance.
-	@return boolean -- True when registered.
+	@param Descendant Instance -- Candidate workspace instance.
+	@return boolean -- True if registered into an ECS slot.
 ]=]
 function EcsModule.AddPart(Descendant: Instance): boolean
-	return registerPartInternal(Descendant)
+	return registerPartInternal(Descendant, false)
 end
 
 --[=[
-	Updates high-water entity count when external replication populates `EcsStorageTable`.
+	Advances `EntityCount` to include server-replicated high-water slots.
 
-	@param NewCount number -- High-water entity slot index.
+	@param NewCount number -- Server entity count high-water mark.
 ]=]
 function EcsModule.SyncReplicatedCount(NewCount: number)
 	const Clamped = math.clamp(math.floor(NewCount), 0, MAX_ENTITIES)
@@ -264,10 +237,10 @@ function EcsModule.SyncReplicatedCount(NewCount: number)
 end
 
 --[=[
-	Returns a generational `EntityHandle` for a workspace-backed `Id`.
+	Returns a generational handle for a live 1-based ECS slot.
 
 	@param Id number -- 1-based entity ID.
-	@return EntityHandle? -- Generational handle or `nil`.
+	@return EntityHandle? -- Handle if live, otherwise `nil`.
 ]=]
 function EcsModule.GetHandle(Id: number): EntityHandle?
 	if not IdToPart[Id] then
@@ -277,10 +250,10 @@ function EcsModule.GetHandle(Id: number): EntityHandle?
 end
 
 --[=[
-	Returns the generational `EntityHandle` associated with `Part`.
+	Returns a generational handle for a registered `BasePart`.
 
 	@param Part BasePart -- Registered workspace part.
-	@return EntityHandle? -- Generational handle or `nil`.
+	@return EntityHandle? -- Handle if live, otherwise `nil`.
 ]=]
 function EcsModule.GetHandleFromPart(Part: BasePart): EntityHandle?
 	const Id = PartToId[Part]
@@ -291,28 +264,36 @@ function EcsModule.GetHandleFromPart(Part: BasePart): EntityHandle?
 end
 
 --[=[
-	Checks whether a generational `EntityHandle` still points to the same live part.
+	Checks whether `Handle` still refers to the same live entity generation.
 
-	@param Handle EntityHandle -- Handle to validate.
-	@return boolean -- True when still alive.
+	@param Handle EntityHandle -- Generational entity handle.
+	@return boolean -- True if still alive.
 ]=]
 function EcsModule.IsAlive(Handle: EntityHandle): boolean
-	return IdToPart[Handle.Id] ~= nil and Generations[Handle.Id] == Handle.Generation
+	const Part = IdToPart[Handle.Id]
+	if Part == nil then
+		return false
+	end
+	if Part.Parent == nil then
+		freePartSlot(Part)
+		return false
+	end
+	return Generations[Handle.Id] == Handle.Generation
 end
 
 --[=[
 	Returns the shared client `EcsStorageTable`.
 
-	@return EcsTypes.EcsStorageTable -- Flat-buffer ECS storage.
+	@return EcsTypes.EcsStorageTable -- Shared client storage table.
 ]=]
 function EcsModule.GetStorage(): EcsTypes.EcsStorageTable
 	return EcsStorageTable
 end
 
 --[=[
-	Returns the current high-water entity slot count.
+	Returns the current entity high-water count.
 
-	@return number -- High-water entity count.
+	@return number -- Highest allocated entity ID.
 ]=]
 function EcsModule.GetEntityCount(): number
 	return math.max(CurrentEntityCount, (EcsStorageTable.EntityCount or 0) :: number)

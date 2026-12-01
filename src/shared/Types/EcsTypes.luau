@@ -17,6 +17,7 @@ export type EcsStorageTable = {
 	FreeCount: number?,
 	EntityCount: number?,
 	ActiveEntityCount: number?,
+	MutationRevision: number?,
 	OopLinker: any?,
 }
 

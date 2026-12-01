@@ -12,9 +12,9 @@
 local RenderConfig = {}
 
 --[=[ Base internal render target width ceiling in pixels. ]=]
-RenderConfig.RenderWidth = 1000 :: number
+RenderConfig.RenderWidth = 320 :: number
 --[=[ Base internal render target height ceiling in pixels. ]=]
-RenderConfig.RenderHeight = 1000 :: number
+RenderConfig.RenderHeight = 240 :: number
 
 --[=[ Name of the PlayerGui ScreenGui hosting the viewport. ]=]
 RenderConfig.RendererScreenGuiName = "RendererScreenGui" :: string
@@ -52,9 +52,9 @@ RenderConfig.RasterTileSize = 32 :: number
 --[=[ Maximum linked-list bin entries per worker band pass. ]=]
 RenderConfig.MaxTileBinEntries = 262144 :: number
 --[=[ Perspective-correct UV subdivision span length (pixels) on gentle slopes. ]=]
-RenderConfig.SpanFarSubdivisionPixels = 24 :: number
+RenderConfig.SpanFarSubdivisionPixels = 32 :: number
 --[=[ Perspective-correct UV subdivision span length (pixels) on steep slopes. ]=]
-RenderConfig.SpanNearSubdivisionPixels = 12 :: number
+RenderConfig.SpanNearSubdivisionPixels = 16 :: number
 --[=[ Relative InvZ slope threshold switching between far and near span chunks. ]=]
 RenderConfig.SpanPerspectiveSlopeThreshold = 0.22 :: number
 
@@ -63,7 +63,7 @@ RenderConfig.StageWeightedMinEntities = 9 :: number
 --[=[ Share assigned to worker 1 in 3-worker stage partitioning. ]=]
 RenderConfig.StageFirstWorkerShare = 0.30 :: number
 --[=[ Visible entity threshold above which geometry staging fans out across Actors. ]=]
-RenderConfig.ParallelStageEntityThreshold = 750 :: number
+RenderConfig.ParallelStageEntityThreshold = 96 :: number
 
 RenderConfig.UntexturedRowSpanWeight = 1 :: number
 RenderConfig.UntexturedRowBaseCost = 22 :: number
@@ -97,10 +97,6 @@ RenderConfig.MaxVisibleSprites = 256 :: number
 RenderConfig.SphereLatitudeRings = 6 :: number
 RenderConfig.SphereLongitudeSegments = 10 :: number
 RenderConfig.CylinderSegments = 12 :: number
-
-RenderConfig.ClearColorR = 15 :: number
-RenderConfig.ClearColorG = 15 :: number
-RenderConfig.ClearColorB = 20 :: number
 
 RenderConfig.SunDirection = Vector3.new(-0.4, 0.85, -0.35).Unit :: Vector3
 RenderConfig.AmbientLight = 0.3 :: number

@@ -296,12 +296,13 @@ function SettingsComponent.CreateStorage(MaxEntitiesOverride: number?): EcsTypes
 		FreeCount = 0,
 		EntityCount = 0,
 		ActiveEntityCount = 0,
+		MutationRevision = 0,
 		OopLinker = nil,
 	}
 end
 
 --[=[
-	Marks an entity dirty and increments its monotonic `u32` version counter.
+	Marks an entity dirty and increments its monotonic `u32` version counter and storage revision.
 
 	@param Id number -- 1-based entity ID.
 	@param Storage EcsTypes.EcsStorageTable -- Target ECS storage.
@@ -310,13 +311,16 @@ function SettingsComponent.MarkDirty(Id: number, Storage: EcsTypes.EcsStorageTab
 	const ZeroIdx = Id - 1
 	const DirtyFlags = Storage.DirtyFlags
 	if DirtyFlags and ZeroIdx >= 0 and ZeroIdx < buffer.len(DirtyFlags) then
-		buffer.writeu8(DirtyFlags, ZeroIdx, 1)
+		if buffer.readu8(DirtyFlags, ZeroIdx) == 0 then
+			buffer.writeu8(DirtyFlags, ZeroIdx, 1)
+		end
 	end
 	const VersionBuf = Storage.VersionBuffer
 	if VersionBuf and ZeroIdx >= 0 and (ZeroIdx + 1) * 4 <= buffer.len(VersionBuf) then
 		const VOff = ZeroIdx * 4
 		buffer.writeu32(VersionBuf, VOff, buffer.readu32(VersionBuf, VOff) + 1)
 	end
+	Storage.MutationRevision = (Storage.MutationRevision or 0) + 1
 end
 
 --[=[

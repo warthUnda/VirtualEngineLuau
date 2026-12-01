@@ -20,7 +20,7 @@ const SystemsFolder = SharedFolder:WaitForChild("Systems")
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const ReplicationCodec = require(SystemsFolder:WaitForChild("Replication"):WaitForChild("ReplicationCodec"))
-const ViewObserverCodec = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Core"):WaitForChild("ViewObserverCodec"))
+const ViewObserverCodec = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Culling"):WaitForChild("ViewObserverCodec"))
 
 -- Configs --
 const REPLICATION_ENABLED = EcsConfigs.ReplicationEnabled :: boolean

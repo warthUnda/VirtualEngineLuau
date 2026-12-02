@@ -9,6 +9,9 @@ local EcsConfigs = {}
 EcsConfigs.SettingsStride = 4 :: number
 EcsConfigs.TextureIdBitOffset = 7 :: number
 EcsConfigs.TextureIdBitCount = 8 :: number
+EcsConfigs.FaceMaskBitOffset = 15 :: number
+EcsConfigs.FaceMaskBitCount = 6 :: number
+EcsConfigs.CastShadowBit = 21 :: number
 
 EcsConfigs.OopIdBitCount = 10 :: number
 EcsConfigs.OopIdBitOffset = 22 :: number

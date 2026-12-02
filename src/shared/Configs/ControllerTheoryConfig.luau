@@ -8,12 +8,17 @@
 	`VirtualEngine`'s parallel software renderer and atmosphere/shadow pipeline.
 ]=]
 
+-- Tables --
 local ControllerTheoryConfig = {}
 
-ControllerTheoryConfig.ControllerEnabled = false :: boolean
-ControllerTheoryConfig.ControllerTargetFPS = 60 :: number
--- Frame time (in milliseconds) kept free for non-managed work, e.g. 4 = 4 ms.
-ControllerTheoryConfig.ControllerFreeTimeReserve = 5 :: number
+ControllerTheoryConfig.ControllerEnabled = true :: boolean
+ControllerTheoryConfig.ControllerTargetFPS = 40 :: number
+-- Target frame time in seconds derived from ControllerTargetFPS (1 / 40 = 0.025 s).
+ControllerTheoryConfig.ControllerTargetFrameTime = (1 / ControllerTheoryConfig.ControllerTargetFPS) :: number
+-- Headroom (in milliseconds) subtracted from target frame time to form usable managed budget, e.g. 2 = 2 ms.
+ControllerTheoryConfig.ControllerHeadroomMs = 2 :: number
+-- Backward-compatible alias for ControllerHeadroomMs (milliseconds).
+ControllerTheoryConfig.ControllerFreeTimeReserve = ControllerTheoryConfig.ControllerHeadroomMs :: number
 
 ControllerTheoryConfig.ControllerRendererWeight = 0.85 :: number
 ControllerTheoryConfig.ControllerAtmosphereWeight = 0.15 :: number
@@ -23,13 +28,13 @@ ControllerTheoryConfig.ControllerMaxScore = 100 :: number
 ControllerTheoryConfig.ControllerInitialScore = 100 :: number
 
 ControllerTheoryConfig.ControllerDownGain = 1.25 :: number
-ControllerTheoryConfig.ControllerUpGain = 0.00000003 :: number
+ControllerTheoryConfig.ControllerUpGain = 0.35 :: number
 ControllerTheoryConfig.ControllerDerivativeGain = 0.25 :: number
 ControllerTheoryConfig.ControllerErrorDeadband = 0.02 :: number
 ControllerTheoryConfig.ControllerMaxDropPerFrame = 0.25 :: number
-ControllerTheoryConfig.ControllerMaxRisePerFrame = 0.0055 :: number
-ControllerTheoryConfig.ControllerEquilibriumBudgetRatio = 0.82 :: number
-ControllerTheoryConfig.ControllerUpscaleHeadroomDeadband = 0.04 :: number
+ControllerTheoryConfig.ControllerMaxRisePerFrame = 0.18 :: number
+ControllerTheoryConfig.ControllerEquilibriumBudgetRatio = 0.96 :: number
+ControllerTheoryConfig.ControllerUpscaleHeadroomDeadband = 0.02 :: number
 ControllerTheoryConfig.ControllerBaseCeilingHoldFrames = 10 :: number
 ControllerTheoryConfig.ControllerMaxCeilingHoldFrames = 180 :: number
 ControllerTheoryConfig.ControllerCeilingProbeStep = 4.0 :: number
@@ -39,9 +44,16 @@ ControllerTheoryConfig.ControllerMinResolutionScale = 0.25 :: number
 ControllerTheoryConfig.ControllerResolutionStep = 4 :: number
 ControllerTheoryConfig.ControllerMinViewportDim = 32 :: number
 
-ControllerTheoryConfig.ControllerMinShadowRecompute = 2 :: number
-ControllerTheoryConfig.ControllerMaxShadowRecompute = 24 :: number
-ControllerTheoryConfig.ControllerFastShadowRebuildInterval = 8 :: number
-ControllerTheoryConfig.ControllerSlowShadowRebuildInterval = 24 :: number
+ControllerTheoryConfig.ControllerWorkerEntitiesEnabled = true :: boolean
+ControllerTheoryConfig.ControllerMinWorkerEntities = 96 :: number
+ControllerTheoryConfig.ControllerMaxWorkerEntities = 1024 :: number
+ControllerTheoryConfig.ControllerMinSubPixelCull = 0.25 :: number
+ControllerTheoryConfig.ControllerMaxSubPixelCull = 1.75 :: number
+ControllerTheoryConfig.ControllerMinStageFarClip = 120 :: number
+
+ControllerTheoryConfig.ControllerMinShadowRecompute = 4 :: number
+ControllerTheoryConfig.ControllerMaxShadowRecompute = 96 :: number
+ControllerTheoryConfig.ControllerFastShadowRebuildInterval = 1 :: number
+ControllerTheoryConfig.ControllerSlowShadowRebuildInterval = 12 :: number
 
 return ControllerTheoryConfig

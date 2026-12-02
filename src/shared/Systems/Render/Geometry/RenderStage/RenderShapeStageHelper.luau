@@ -2,20 +2,25 @@
 --!native
 --!optimize 2
 
--- Imports --
+--[=[
+	@class RenderShapeStageHelper
+	Non-cube procedural mesh geometry stager operating on flat `VertexBuffer` (`12B`)
+	and `FaceBuffer` (`40B`) layouts with lazy vertex `1/Z` projection.
+]=]
+
+-- Libraries --
 const VerticeFile = require(script.Parent.Parent:WaitForChild("Vertice"):WaitForChild("VerticeFile"))
 const RenderMath = require(script.Parent.Parent:WaitForChild("RenderMath"))
 const RenderEmitHelper = require(script.Parent:WaitForChild("RenderEmitHelper"))
 
--- Settings --
+-- Configs --
 const FACE_STRIDE = 40 :: number
 
--- Variables --
+-- Tables --
 local RenderShapeStageHelper = {}
 
--- Functions --
-
-local function projectLazyVertex(
+-- Local Functions --
+local function ProjectLazyVertex(
 	ScreenVerts: buffer,
 	ProjVerts: buffer,
 	VOff: number,
@@ -58,8 +63,33 @@ local function projectLazyVertex(
 	return PX, PY, IZ, MaskLo, MaskHi
 end
 
+-- Functions --
+-- ============================================================================
+-- 1. SHAPE ENTITY STAGING
+-- ============================================================================
+
 --[=[
 	Stages a non-cube entity from flat `VertexBuffer` (`12B`) and `FaceBuffer` (`40B`) with lazy vertex `1/Z` projection.
+
+	@param ShapeMesh VerticeFile.ShapeMesh -- Target procedural shape mesh descriptor.
+	@param PosBuf buffer -- Position component buffer (`12B` stride).
+	@param SizeBuf buffer -- Size component buffer (`12B` stride).
+	@param DirBuf buffer -- Direction component buffer (`36B` stride).
+	@param CompOff number -- Byte offset into `PosBuf` and `SizeBuf`.
+	@param DirOff number -- Byte offset into `DirBuf`.
+	@param PartR number -- Base red channel (`0..255`).
+	@param PartG number -- Base green channel (`0..255`).
+	@param PartB number -- Base blue channel (`0..255`).
+	@param TextureId number -- Active texture ID (`0` = untextured).
+	@param TileX number -- UV repeat count along local X.
+	@param TileY number -- UV repeat count along local Y.
+	@param TileZ number -- UV repeat count along local Z.
+	@param Cam RenderMath.CameraFrame -- Active camera frame.
+	@param SunVec vector -- Normalized world-space sun direction.
+	@param Scratch RenderMath.ClipScratch -- Clip/projection scratch buffers.
+	@param ProjShapeVerts buffer -- Reusable projected vertex cache buffer.
+	@param Out RenderEmitHelper.StageOutput -- Target triangle output buffers.
+	@param IsAabb boolean? -- Optional fast-path flag skipping `DirBuf` reads.
 ]=]
 function RenderShapeStageHelper.StageShapeEntity(
 	ShapeMesh: VerticeFile.ShapeMesh,
@@ -79,12 +109,13 @@ function RenderShapeStageHelper.StageShapeEntity(
 	SunVec: vector,
 	Scratch: RenderMath.ClipScratch,
 	ProjShapeVerts: buffer,
-	Out: RenderEmitHelper.StageOutput
+	Out: RenderEmitHelper.StageOutput,
+	IsAabb: boolean?
 )
 	const ScreenVerts = Scratch.ScreenVertices :: buffer
 	const IsVisible, LocalCam, HalfSize, LocalSun, AllInside = RenderMath.TransformShapeVertexBuffer(
 		PosBuf, DirBuf, SizeBuf, CompOff, DirOff,
-		ShapeMesh.VertexBuffer, ShapeMesh.VertexCount, ScreenVerts, Cam, SunVec
+		ShapeMesh.VertexBuffer, ShapeMesh.VertexCount, ScreenVerts, Cam, SunVec, IsAabb
 	)
 	if not IsVisible then
 		return
@@ -166,15 +197,15 @@ function RenderShapeStageHelper.StageShapeEntity(
 		if AllInside then
 			local X0, Y0, IZ0, X1, Y1, IZ1, X2, Y2, IZ2 = 0, 0, 0, 0, 0, 0, 0, 0, 0
 			X0, Y0, IZ0, MaskLo, MaskHi =
-				projectLazyVertex(ScreenVerts, ProjShapeVerts, O0, Focal, HalfW, HalfH, MaskLo, MaskHi)
+				ProjectLazyVertex(ScreenVerts, ProjShapeVerts, O0, Focal, HalfW, HalfH, MaskLo, MaskHi)
 			X1, Y1, IZ1, MaskLo, MaskHi =
-				projectLazyVertex(ScreenVerts, ProjShapeVerts, O1, Focal, HalfW, HalfH, MaskLo, MaskHi)
+				ProjectLazyVertex(ScreenVerts, ProjShapeVerts, O1, Focal, HalfW, HalfH, MaskLo, MaskHi)
 			X2, Y2, IZ2, MaskLo, MaskHi =
-				projectLazyVertex(ScreenVerts, ProjShapeVerts, O2, Focal, HalfW, HalfH, MaskLo, MaskHi)
+				ProjectLazyVertex(ScreenVerts, ProjShapeVerts, O2, Focal, HalfW, HalfH, MaskLo, MaskHi)
 			if O3 >= 0 then
 				local X3, Y3, IZ3 = 0, 0, 0
 				X3, Y3, IZ3, MaskLo, MaskHi =
-					projectLazyVertex(ScreenVerts, ProjShapeVerts, O3, Focal, HalfW, HalfH, MaskLo, MaskHi)
+					ProjectLazyVertex(ScreenVerts, ProjShapeVerts, O3, Focal, HalfW, HalfH, MaskLo, MaskHi)
 				RenderEmitHelper.EmitProjectedQuad(
 					Out, MaxW, MaxH, X0, Y0, IZ0, X1, Y1, IZ1, X2, Y2, IZ2, X3, Y3, IZ3,
 					ScaleU, ScaleV, PackedColor, TextureId

@@ -5,9 +5,11 @@
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
+
+-- Libraries --
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const CameraConfig =
 	require(ReplicatedStorage:WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
@@ -17,7 +19,7 @@ const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForCh
 const EntityBvh = require(script.Parent:WaitForChild("EntityBvh"))
 const ViewCullingHelper = require(script.Parent:WaitForChild("ViewCullingHelper"))
 
--- Settings --
+-- Configs --
 local PADDING_AMOUNT = RenderConfig.CullingPaddingAmount :: number
 const ASPECT_RATIO = (RenderConfig.RenderWidth / RenderConfig.RenderHeight) :: number
 local BASE_TAN_Y = math.tan(math.rad(RenderConfig.CullingReferenceFOV :: number) * 0.5) * PADDING_AMOUNT :: number
@@ -49,15 +51,18 @@ local ViewLookX, ViewLookY, ViewLookZ = 0 :: number, 0 :: number, -1 :: number
 local ViewTanX, ViewTanY = BASE_TAN_X, BASE_TAN_Y
 local HasOccluder = false :: boolean
 local OccFarZ, OccMinX, OccMaxX, OccMinY, OccMaxY = 0, 0, 0, 0, 0
-
 local ScratchCap = 0 :: number
+
+-- Buffers
 local SortedIds = buffer.create(0) :: buffer
 local SortedDepths = buffer.create(0) :: buffer
 local CandForwardZ = buffer.create(0) :: buffer
 local CandRadii = buffer.create(0) :: buffer
 local SortStack = buffer.create(SORT_STACK_BYTES) :: buffer
+
+-- Tables --
 local SubScratch: ViewCullingHelper.SubScratch = {
-	Capacity = 0, SubPositions = buffer.create(0), SubSizes = buffer.create(0),
+	Capacity = 0, SubCount = 0, SubPositions = buffer.create(0), SubSizes = buffer.create(0),
 	SubParentIdxs = buffer.create(0), MassiveIdxs = buffer.create(0), MassiveDepths = buffer.create(0),
 }
 
@@ -65,9 +70,8 @@ local ViewCulling = {
 	SortAscendingByDepth = ViewCullingHelper.SortAscendingByDepth,
 }
 
--- Functions --
-
-local function ensureScratchCapacity(Needed: number)
+-- Local Functions --
+local function EnsureScratchCapacity(Needed: number)
 	if Needed <= ScratchCap then return end
 	const NextCap = math.max(64, Needed * 2) :: number
 	ScratchCap = NextCap
@@ -75,6 +79,7 @@ local function ensureScratchCapacity(Needed: number)
 	CandForwardZ, CandRadii = buffer.create(NextCap * 4), buffer.create(NextCap * 4)
 	SubScratch = {
 		Capacity = NextCap,
+		SubCount = 0,
 		SubPositions = buffer.create(NextCap * COMPONENT_STRIDE),
 		SubSizes = buffer.create(NextCap * COMPONENT_STRIDE),
 		SubParentIdxs = buffer.create(NextCap * 4),
@@ -83,8 +88,27 @@ local function ensureScratchCapacity(Needed: number)
 	}
 end
 
+-- Functions --
+-- ============================================================================
+-- 1. OBSERVER FRUSTUM QUERIES
+-- ============================================================================
+
 --[=[
 	Updates observer frustum parameters for server/standalone `IsEntityCulled` queries.
+	@param OriginX number -- Observer X position.
+	@param OriginY number -- Observer Y position.
+	@param OriginZ number -- Observer Z position.
+	@param LookX number -- Observer forward X component.
+	@param LookY number -- Observer forward Y component.
+	@param LookZ number -- Observer forward Z component.
+	@param UpX number -- Observer up X component.
+	@param UpY number -- Observer up Y component.
+	@param UpZ number -- Observer up Z component.
+	@param RightX number -- Observer right X component.
+	@param RightY number -- Observer right Y component.
+	@param RightZ number -- Observer right Z component.
+	@param ExtraBackPadding number -- Additional near-plane pull-back padding.
+	@param FovDegrees number -- Observer vertical FOV in degrees.
 ]=]
 function ViewCulling.UpdateObserverFromVectors(
 	OriginX: number, OriginY: number, OriginZ: number,
@@ -106,6 +130,10 @@ end
 
 --[=[
 	Finds the single largest foreground inscribed occluder across `[1 .. EntityCount]`.
+	@param EntityCount number -- Number of active entities to scan.
+	@param Positions buffer -- Entity position buffer.
+	@param Sizes buffer -- Entity size buffer.
+	@param Settings buffer -- Entity settings bitfield buffer.
 ]=]
 function ViewCulling.PrepassDominantOccluder(EntityCount: number, Positions: buffer, Sizes: buffer, Settings: buffer)
 	HasOccluder = false
@@ -118,20 +146,23 @@ function ViewCulling.PrepassDominantOccluder(EntityCount: number, Positions: buf
 		if ForwardZ <= NEAR_CLIP or ForwardZ > FAR_CLIP then continue end
 		const SizeX, SizeY, SizeZ = buffer.readf32(Sizes, Offset), buffer.readf32(Sizes, Offset + 4), buffer.readf32(Sizes, Offset + 8)
 		const ScaledMinAxis = math.min(SizeX, SizeY, SizeZ) * OCCLUDER_INSCRIBED_FACTOR :: number
-		if ScaledMinAxis > BestInscribedRadius * ForwardZ then
-			const InvZ = 1 / ForwardZ :: number
-			const InscribedRadius = ScaledMinAxis * InvZ :: number
-			const ProjX = (RelX * ViewRightX + RelY * ViewRightY + RelZ * ViewRightZ) * InvZ :: number
-			const ProjY = (RelX * ViewUpX + RelY * ViewUpY + RelZ * ViewUpZ) * InvZ :: number
-			BestInscribedRadius, HasOccluder = InscribedRadius, true
-			OccFarZ = ForwardZ + (SizeX + SizeY + SizeZ) * RADIUS_PADDING_FACTOR
-			OccMinX, OccMaxX, OccMinY, OccMaxY = ProjX - InscribedRadius, ProjX + InscribedRadius, ProjY - InscribedRadius, ProjY + InscribedRadius
-		end
+		if ScaledMinAxis <= BestInscribedRadius * ForwardZ then continue end
+		const InvZ = 1 / ForwardZ :: number
+		const InscribedRadius = ScaledMinAxis * InvZ :: number
+		const ProjX = (RelX * ViewRightX + RelY * ViewRightY + RelZ * ViewRightZ) * InvZ :: number
+		const ProjY = (RelX * ViewUpX + RelY * ViewUpY + RelZ * ViewUpZ) * InvZ :: number
+		BestInscribedRadius, HasOccluder = InscribedRadius, true
+		OccFarZ = ForwardZ + (SizeX + SizeY + SizeZ) * RADIUS_PADDING_FACTOR
+		OccMinX, OccMaxX, OccMinY, OccMaxY = ProjX - InscribedRadius, ProjX + InscribedRadius, ProjY - InscribedRadius, ProjY + InscribedRadius
 	end
 end
 
 --[=[
 	Returns whether `EntityIndex` (1-based) falls outside the observer frustum or behind the dominant occluder.
+	@param EntityIndex number -- 1-based entity slot index.
+	@param Positions buffer -- Entity position buffer.
+	@param Sizes buffer -- Entity size buffer.
+	@return boolean -- True when the entity is culled.
 ]=]
 function ViewCulling.IsEntityCulled(EntityIndex: number, Positions: buffer, Sizes: buffer): boolean
 	const Offset = (EntityIndex - 1) * COMPONENT_STRIDE :: number
@@ -153,14 +184,24 @@ function ViewCulling.IsEntityCulled(EntityIndex: number, Positions: buffer, Size
 	return false
 end
 
+-- ============================================================================
+-- 2. FRONT-TO-BACK CULL PREPARATION & PACKING
+-- ============================================================================
+
 --[=[
 	Filters, subdivides, and sorts visible entities front-to-back without copying into `Obj.Packed`.
+	@param Obj EntityBvh.EntityBvh -- Source EntityBvh with populated `Visible` buffer.
+	@param Storage EcsTypes.EcsStorageTable -- Source ECS storage buffers.
+	@param RawVisibleCount number -- Number of raw visible candidates in `Obj.Visible`.
+	@param Cam CameraQuery -- Active camera frustum descriptor.
+	@return (buffer, number, ViewCullingHelper.SubScratch, buffer) -- `(SortedIds, FilteredCount, SubScratch, SortedDepths)`.
 ]=]
 function ViewCulling.PrepareFrontToBack(
 	Obj: EntityBvh.EntityBvh, Storage: EcsTypes.EcsStorageTable, RawVisibleCount: number, Cam: CameraQuery
-): (buffer, number, ViewCullingHelper.SubScratch)
-	if RawVisibleCount <= 0 then return SortedIds, 0, SubScratch end
-	ensureScratchCapacity(math.max(RawVisibleCount * 4, 256))
+): (buffer, number, ViewCullingHelper.SubScratch, buffer)
+	SubScratch.SubCount = 0
+	if RawVisibleCount <= 0 then return SortedIds, 0, SubScratch, SortedDepths end
+	EnsureScratchCapacity(math.max(RawVisibleCount * 4, 256))
 
 	const Visible, SrcPos, SrcSize, SrcDir, SrcSet = Obj.Visible, Storage.Position, Storage.Size, Storage.Direction, Storage.Settings
 	const CamPos, CamRight, CamUp, CamLook = Cam.Pos, Cam.Right, Cam.Up, Cam.Look
@@ -191,15 +232,14 @@ function ViewCulling.PrepareFrontToBack(
 		if ShapeId == SHAPE_PLANE and MaxAxis > MaxPlaneAxis then MaxPlaneAxis = MaxAxis
 		elseif ShapeId == SHAPE_CUBE and MaxAxis > MaxCubeAxis then MaxCubeAxis = MaxAxis end
 
-		if ForwardZ > NEAR_CLIP and ForwardZ <= FAR_CLIP then
-			const ScaledMin = math.min(SX, SY, SZ) * OCCLUDER_INSCRIBED_FACTOR :: number
-			if ScaledMin > BestOccRadius * ForwardZ then
-				const InvZ = 1 / ForwardZ :: number
-				const InsR = ScaledMin * InvZ :: number
-				const PX, PY = vector.dot(Rel, CamRight) * InvZ, vector.dot(Rel, CamUp) * InvZ
-				BestOccRadius, ActiveOcc, LocalOccFarZ = InsR, true, ForwardZ + Radius
-				LocalOccMinX, LocalOccMaxX, LocalOccMinY, LocalOccMaxY = PX - InsR, PX + InsR, PY - InsR, PY + InsR
-			end
+		if ForwardZ <= NEAR_CLIP or ForwardZ > FAR_CLIP then continue end
+		const ScaledMin = math.min(SX, SY, SZ) * OCCLUDER_INSCRIBED_FACTOR :: number
+		if ScaledMin > BestOccRadius * ForwardZ then
+			const InvZ = 1 / ForwardZ :: number
+			const InsR = ScaledMin * InvZ :: number
+			const PX, PY = vector.dot(Rel, CamRight) * InvZ, vector.dot(Rel, CamUp) * InvZ
+			BestOccRadius, ActiveOcc, LocalOccFarZ = InsR, true, ForwardZ + Radius
+			LocalOccMinX, LocalOccMaxX, LocalOccMinY, LocalOccMaxY = PX - InsR, PX + InsR, PY - InsR, PY + InsR
 		end
 	end
 
@@ -241,11 +281,16 @@ function ViewCulling.PrepareFrontToBack(
 	if NeedsSort and FilteredCount > 1 then
 		ViewCullingHelper.SortAscendingByDepth(SortedDepths, SortedIds, FilteredCount, SortStack)
 	end
-	return SortedIds, FilteredCount, SubScratch
+	return SortedIds, FilteredCount, SubScratch, SortedDepths
 end
 
 --[=[
 	Packs `Obj.Visible` into `Obj.Packed` sorted front-to-back along `Cam.Look`.
+	@param Obj EntityBvh.EntityBvh -- Source EntityBvh with populated `Visible` buffer.
+	@param Storage EcsTypes.EcsStorageTable -- Source ECS storage buffers.
+	@param RawVisibleCount number -- Number of raw visible candidates in `Obj.Visible`.
+	@param Cam CameraQuery -- Active camera frustum descriptor.
+	@return (EntityBvh.PackedStorage, number) -- `(PackedStorage, FilteredCount)`.
 ]=]
 function ViewCulling.PackFrontToBack(
 	Obj: EntityBvh.EntityBvh, Storage: EcsTypes.EcsStorageTable, RawVisibleCount: number, Cam: CameraQuery

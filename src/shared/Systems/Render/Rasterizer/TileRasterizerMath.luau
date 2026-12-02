@@ -12,9 +12,11 @@
 const RenderConfig = require(script.Parent.Parent.Parent.Parent:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const TileBinningHelper = require(script.Parent:WaitForChild("TileBinningHelper"))
 const TileEntryEvalHelper = require(script.Parent:WaitForChild("TileEntryEvalHelper"))
+const RasterInfoBuffer = require(script.Parent:WaitForChild("RasterInfoBuffer"))
 
 -- Configs --
 const TILE_SIZE = RenderConfig.RasterTileSize :: number
+const MAX_HEIGHT = RenderConfig.RenderHeight :: number
 const UNTEXTURED_STRIDE = RenderConfig.UntexturedBufferLayoutSize :: number
 const TEXTURED_STRIDE = RenderConfig.RenderBufferLayoutSize :: number
 const TileHead = TileBinningHelper.TileHead
@@ -33,11 +35,13 @@ export type BandRenderInput = {
 	BandZBuf: buffer?,
 	BandStartY: number,
 	BandEndY: number,
+	BandInfoBuf: buffer?,
 }
 
 -- Buffers
 const TilePixelBuf = buffer.create(TILE_SIZE * TILE_SIZE * 4) :: buffer
 const TileZBuf = buffer.create(TILE_SIZE * TILE_SIZE * 4) :: buffer
+const BandWorkDiff = buffer.create((MAX_HEIGHT + 1) * 4) :: buffer
 
 -- Tables --
 local TileRasterizerMath = {
@@ -60,7 +64,7 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 	const ActiveWidth, ActiveHeight = Input.ActiveWidth, Input.ActiveHeight
 	if BandStartY > BandEndY or ActiveWidth <= 0 or ActiveHeight <= 0 then return end
 
-	const BandPixelBuf, BandZBuf = Input.BandPixelBuf, Input.BandZBuf
+	const BandPixelBuf, BandZBuf, BandInfoBuf = Input.BandPixelBuf, Input.BandZBuf, Input.BandInfoBuf
 	const ExportZ = (BandZBuf ~= nil) :: boolean
 	const BandHeight = BandEndY - BandStartY + 1 :: number
 	const BandRowStride = ActiveWidth * 4 :: number
@@ -69,6 +73,7 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 	if Input.UntexBytes <= 0 and Input.TexBytes <= 0 then
 		buffer.fill(BandPixelBuf, 0, 0, BandByteLength)
 		if BandZBuf then buffer.fill(BandZBuf, 0, 0, BandByteLength) end
+		if BandInfoBuf then buffer.fill(BandInfoBuf, 0, 0, BandHeight * 4) end
 		return
 	end
 
@@ -78,12 +83,24 @@ function TileRasterizerMath.RasterizeBandDual(Input: BandRenderInput)
 	const TexWMask, TexHMask = TexW - 1, TexH - 1
 	buffer.fill(TileHead, 0, 0xFF, TilesX * BandTilesY * 4)
 
+	const ActiveWorkDiff: buffer? = if BandInfoBuf ~= nil then BandWorkDiff else nil
+	if ActiveWorkDiff ~= nil then
+		buffer.fill(ActiveWorkDiff, 0, 0, (BandHeight + 1) * 4)
+	end
+
 	local BinCursor = 0 :: number
 	if Input.TexBytes > 0 then
-		BinCursor = TileBinningHelper.BinTexturedReverse(Input.TexBuf, Input.TexBytes, TexW, TexH, TilesX, BandTilesY, BandStartY, BandEndY, ActiveWidth, BinCursor)
+		BinCursor = TileBinningHelper.BinTexturedReverse(
+			Input.TexBuf, Input.TexBytes, TexW, TexH, TilesX, BandTilesY, BandStartY, BandEndY, ActiveWidth, BinCursor, ActiveWorkDiff
+		)
 	end
 	if Input.UntexBytes > 0 then
-		BinCursor = TileBinningHelper.BinUntexturedReverse(Input.UntexBuf, Input.UntexBytes, TilesX, BandTilesY, BandStartY, BandEndY, ActiveWidth, BinCursor)
+		BinCursor = TileBinningHelper.BinUntexturedReverse(
+			Input.UntexBuf, Input.UntexBytes, TilesX, BandTilesY, BandStartY, BandEndY, ActiveWidth, BinCursor, ActiveWorkDiff
+		)
+	end
+	if BandInfoBuf ~= nil and ActiveWorkDiff ~= nil then
+		RasterInfoBuffer.FinalizeBandDiff(ActiveWorkDiff, BandInfoBuf, BandHeight)
 	end
 	if BinCursor <= 0 then
 		buffer.fill(BandPixelBuf, 0, 0, BandByteLength)

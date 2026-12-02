@@ -2,6 +2,12 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class ComponentLibrary
+	High-level ECS component read/write wrappers that synchronize component buffers
+	and bump per-entity dirty/version metadata via `SettingsComponent`.
+]=]
+
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
@@ -25,6 +31,10 @@ const SIZE_STRIDE = EcsConfigs.SizeStride :: number
 local ComponentLibrary = {}
 
 -- Functions --
+-- ============================================================================
+-- 1. SETTINGS & BITFIELD COMPONENT ACCESSORS
+-- ============================================================================
+
 --[=[
 	Writes settings flags for `Id` and marks the entity dirty.
 	@param Id number -- 1-based entity ID.
@@ -161,6 +171,52 @@ function ComponentLibrary.GetTextureId(Id: number, EcsStorage: EcsTypes.EcsStora
 end
 
 --[=[
+	Writes the 6-bit cube `FaceMask` into `Id`'s settings bitfield and marks the entity dirty.
+	@param FaceMask number -- 6-bit face visibility mask (`0..63`).
+	@param Id number -- 1-based entity ID.
+	@param EcsStorage EcsTypes.EcsStorageTable -- Target ECS storage.
+]=]
+function ComponentLibrary.SetFaceMask(FaceMask: number, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	SettingsComponent.WriteFaceMask(Id, EcsStorage.Settings, FaceMask)
+	SettingsComponent.MarkDirty(Id, EcsStorage)
+end
+
+--[=[
+	Reads the 6-bit cube `FaceMask` (`0..63`) for `Id`.
+	@param Id number -- 1-based entity ID.
+	@param EcsStorage EcsTypes.EcsStorageTable -- Source ECS storage.
+	@return number
+]=]
+function ComponentLibrary.GetFaceMask(Id: number, EcsStorage: EcsTypes.EcsStorageTable): number
+	return SettingsComponent.ReadFaceMask(Id, EcsStorage.Settings)
+end
+
+--[=[
+	Sets or clears the `CastShadow` bit (`ShadowToggle`) for `Id` and marks the entity dirty.
+	@param Enabled boolean -- Whether this entity casts planar shadows.
+	@param Id number -- 1-based entity ID.
+	@param EcsStorage EcsTypes.EcsStorageTable -- Target ECS storage.
+]=]
+function ComponentLibrary.SetCastShadow(Enabled: boolean, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	SettingsComponent.SetCastShadow(Id, EcsStorage.Settings, Enabled)
+	SettingsComponent.MarkDirty(Id, EcsStorage)
+end
+
+--[=[
+	Reads whether `CastShadow` (`ShadowToggle`) is enabled for `Id`.
+	@param Id number -- 1-based entity ID.
+	@param EcsStorage EcsTypes.EcsStorageTable -- Source ECS storage.
+	@return boolean
+]=]
+function ComponentLibrary.GetCastShadow(Id: number, EcsStorage: EcsTypes.EcsStorageTable): boolean
+	return SettingsComponent.GetCastShadow(Id, EcsStorage.Settings)
+end
+
+-- ============================================================================
+-- 2. TRANSFORM, SIZE & VISUAL COMPONENTS
+-- ============================================================================
+
+--[=[
 	Writes world position for `Id` and marks the entity dirty.
 	@param PositionVector Vector3 -- World-space center position.
 	@param Id number -- 1-based entity ID.
@@ -234,15 +290,44 @@ function ComponentLibrary.AddDirectionComponent(
 )
 	const DirectionBuffer = EcsStorage.Direction
 	const Offset = (Id - 1) * DIRECTION_STRIDE
-	buffer.writef32(DirectionBuffer, Offset, RightVector.X)
-	buffer.writef32(DirectionBuffer, Offset + 4, RightVector.Y)
-	buffer.writef32(DirectionBuffer, Offset + 8, RightVector.Z)
-	buffer.writef32(DirectionBuffer, Offset + 12, UpVector.X)
-	buffer.writef32(DirectionBuffer, Offset + 16, UpVector.Y)
-	buffer.writef32(DirectionBuffer, Offset + 20, UpVector.Z)
-	buffer.writef32(DirectionBuffer, Offset + 24, LookVector.X)
-	buffer.writef32(DirectionBuffer, Offset + 28, LookVector.Y)
-	buffer.writef32(DirectionBuffer, Offset + 32, LookVector.Z)
+	const RX, RY, RZ = RightVector.X, RightVector.Y, RightVector.Z
+	const UX, UY, UZ = UpVector.X, UpVector.Y, UpVector.Z
+	const LX, LY, LZ = LookVector.X, LookVector.Y, LookVector.Z
+	buffer.writef32(DirectionBuffer, Offset, RX)
+	buffer.writef32(DirectionBuffer, Offset + 4, RY)
+	buffer.writef32(DirectionBuffer, Offset + 8, RZ)
+	buffer.writef32(DirectionBuffer, Offset + 12, UX)
+	buffer.writef32(DirectionBuffer, Offset + 16, UY)
+	buffer.writef32(DirectionBuffer, Offset + 20, UZ)
+	buffer.writef32(DirectionBuffer, Offset + 24, LX)
+	buffer.writef32(DirectionBuffer, Offset + 28, LY)
+	buffer.writef32(DirectionBuffer, Offset + 32, LZ)
+	SettingsComponent.SetIsAabb(
+		Id, EcsStorage.Settings, SettingsComponent.IsIdentityBasis(RX, RY, RZ, UX, UY, UZ, LX, LY, LZ)
+	)
+	SettingsComponent.MarkDirty(Id, EcsStorage)
+end
+
+--[=[
+	Returns whether `Id` currently uses the pure axis-aligned `(0, 0, 0)` AABB fast path (`bit 6`).
+
+	@param Id number -- 1-based entity ID.
+	@param EcsStorage EcsTypes.EcsStorageTable -- Target ECS storage.
+	@return boolean -- True when `IsAabb` is set.
+]=]
+function ComponentLibrary.IsAabb(Id: number, EcsStorage: EcsTypes.EcsStorageTable): boolean
+	return SettingsComponent.IsAabb(Id, EcsStorage.Settings)
+end
+
+--[=[
+	Explicitly sets or clears the `IsAabb` bit (`bit 6`) on `Id`.
+
+	@param Value boolean -- Whether the entity is axis-aligned.
+	@param Id number -- 1-based entity ID.
+	@param EcsStorage EcsTypes.EcsStorageTable -- Target ECS storage.
+]=]
+function ComponentLibrary.SetIsAabb(Value: boolean, Id: number, EcsStorage: EcsTypes.EcsStorageTable)
+	SettingsComponent.SetIsAabb(Id, EcsStorage.Settings, Value)
 	SettingsComponent.MarkDirty(Id, EcsStorage)
 end
 

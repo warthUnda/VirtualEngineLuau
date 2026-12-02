@@ -2,11 +2,19 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class SettingsComponent
+	Contiguous ECS `Settings` bitfield accessors, stable-slot `O(1)` lifecycle,
+	and flat-buffer `EcsStorageTable` factory.
+]=]
+
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Libraries --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+
+-- Libraries --
 const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const EcsBitfieldHelper = require(script:WaitForChild("EcsBitfieldHelper"))
@@ -25,12 +33,28 @@ const SHOULD_RENDER_BIT = 1 :: number
 const HAS_OOP_BIT = 2 :: number
 
 const SHAPE_ID_BIT_OFFSET = 3 :: number
-const SHAPE_ID_BIT_COUNT = 4 :: number
+const SHAPE_ID_BIT_COUNT = 3 :: number
 const MAX_SHAPE_ID = bit32.lshift(1, SHAPE_ID_BIT_COUNT) - 1 :: number
+
+const IS_AABB_BIT = 6 :: number
+const IS_AABB_MASK = bit32.lshift(1, IS_AABB_BIT) :: number
 
 const TEXTURE_ID_BIT_OFFSET = EcsConfigs.TextureIdBitOffset :: number
 const TEXTURE_ID_BIT_COUNT = EcsConfigs.TextureIdBitCount :: number
 const MAX_TEXTURE_ID = (bit32.lshift(1, TEXTURE_ID_BIT_COUNT) - 1) :: number
+
+const FACE_MASK_BIT_OFFSET = EcsConfigs.FaceMaskBitOffset :: number
+const FACE_MASK_BIT_COUNT = EcsConfigs.FaceMaskBitCount :: number
+const FACE_FRONT_MASK = 0x01 :: number
+const FACE_BACK_MASK = 0x02 :: number
+const FACE_TOP_MASK = 0x04 :: number
+const FACE_BOTTOM_MASK = 0x08 :: number
+const FACE_RIGHT_MASK = 0x10 :: number
+const FACE_LEFT_MASK = 0x20 :: number
+const ALL_FACES_MASK = (bit32.lshift(1, FACE_MASK_BIT_COUNT) - 1) :: number
+
+const CAST_SHADOW_BIT = EcsConfigs.CastShadowBit :: number
+const CAST_SHADOW_MASK = bit32.lshift(1, CAST_SHADOW_BIT) :: number
 
 const OOP_ID_BIT_OFFSET = EcsConfigs.OopIdBitOffset :: number
 const OOP_ID_BIT_COUNT = EcsConfigs.OopIdBitCount :: number
@@ -45,9 +69,9 @@ const FLAGS_MASK = bit32.lshift(1, OOP_ID_BIT_OFFSET) - 1 :: number
 const OOP_LINK_MASK = bit32.bor(bit32.band(bit32.bnot(FLAGS_MASK), 0xFFFFFFFF), HAS_OOP_MASK) :: number
 const DEFAULT_SETTINGS = bit32.bor(
 	RENDER_MASK,
-	bit32.lshift(1, 15),
-	bit32.lshift(1, 18),
-	bit32.lshift(1, 20)
+	IS_AABB_MASK,
+	bit32.lshift(ALL_FACES_MASK, FACE_MASK_BIT_OFFSET),
+	CAST_SHADOW_MASK
 ) :: number
 
 -- Tables --
@@ -60,9 +84,22 @@ SettingsComponent.RenderMask = RENDER_MASK
 SettingsComponent.ShapeIdBitOffset = SHAPE_ID_BIT_OFFSET
 SettingsComponent.ShapeIdBitCount = SHAPE_ID_BIT_COUNT
 SettingsComponent.MaxShapeId = MAX_SHAPE_ID
+SettingsComponent.IsAabbBit = IS_AABB_BIT
+SettingsComponent.IsAabbMask = IS_AABB_MASK
 SettingsComponent.TextureIdBitOffset = TEXTURE_ID_BIT_OFFSET
 SettingsComponent.TextureIdBitCount = TEXTURE_ID_BIT_COUNT
 SettingsComponent.MaxTextureId = MAX_TEXTURE_ID
+SettingsComponent.FaceMaskBitOffset = FACE_MASK_BIT_OFFSET
+SettingsComponent.FaceMaskBitCount = FACE_MASK_BIT_COUNT
+SettingsComponent.FaceFrontMask = FACE_FRONT_MASK
+SettingsComponent.FaceBackMask = FACE_BACK_MASK
+SettingsComponent.FaceTopMask = FACE_TOP_MASK
+SettingsComponent.FaceBottomMask = FACE_BOTTOM_MASK
+SettingsComponent.FaceRightMask = FACE_RIGHT_MASK
+SettingsComponent.FaceLeftMask = FACE_LEFT_MASK
+SettingsComponent.AllFacesMask = ALL_FACES_MASK
+SettingsComponent.CastShadowBit = CAST_SHADOW_BIT
+SettingsComponent.CastShadowMask = CAST_SHADOW_MASK
 
 -- Functions --
 
@@ -225,6 +262,113 @@ function SettingsComponent.ExtractTextureId(RawSettings: number): number
 end
 
 --[=[
+	Writes the 6-bit cube `FaceMask` (`0..63`) into bits `15..20`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param FaceMask number -- 6-bit face visibility mask (`+Z,-Z,+Y,-Y,+X,-X`).
+]=]
+function SettingsComponent.WriteFaceMask(Id: number, BitfieldBuffer: buffer, FaceMask: number)
+	const CleanMask = EcsBitfieldHelper.SanitizeUInt(FaceMask, ALL_FACES_MASK)
+	const Updated = bit32.replace(
+		EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer),
+		CleanMask,
+		FACE_MASK_BIT_OFFSET,
+		FACE_MASK_BIT_COUNT
+	)
+	EcsBitfieldHelper.WriteRaw(Id, BitfieldBuffer, Updated)
+end
+
+--[=[
+	Reads the 6-bit cube `FaceMask` (`0..63`) from bits `15..20`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return number -- 6-bit face visibility mask.
+]=]
+function SettingsComponent.ReadFaceMask(Id: number, BitfieldBuffer: buffer): number
+	return bit32.extract(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), FACE_MASK_BIT_OFFSET, FACE_MASK_BIT_COUNT)
+end
+
+--[=[
+	Toggles the `CastShadow` bit (`bit 21`) on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param Enabled boolean -- Whether this entity casts planar shadows.
+]=]
+function SettingsComponent.SetCastShadow(Id: number, BitfieldBuffer: buffer, Enabled: boolean)
+	const Raw = EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer) :: number
+	EcsBitfieldHelper.WriteRaw(
+		Id, BitfieldBuffer, if Enabled then bit32.bor(Raw, CAST_SHADOW_MASK) else bit32.band(Raw, bit32.bnot(CAST_SHADOW_MASK))
+	)
+end
+
+--[=[
+	Returns whether the `CastShadow` bit (`bit 21`) is set on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return boolean -- True when shadow casting is enabled.
+]=]
+function SettingsComponent.GetCastShadow(Id: number, BitfieldBuffer: buffer): boolean
+	return bit32.btest(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), CAST_SHADOW_MASK)
+end
+
+--[=[
+	Returns whether `(RX..LZ)` equals the canonical identity `(1,0,0),(0,1,0),(0,0,-1)` AABB basis within `1e-5`.
+
+	@param RX number -- Right axis X component.
+	@param RY number -- Right axis Y component.
+	@param RZ number -- Right axis Z component.
+	@param UX number -- Up axis X component.
+	@param UY number -- Up axis Y component.
+	@param UZ number -- Up axis Z component.
+	@param LX number -- Look axis X component.
+	@param LY number -- Look axis Y component.
+	@param LZ number -- Look axis Z component.
+	@return boolean -- True when basis matches identity within `1e-5`.
+]=]
+function SettingsComponent.IsIdentityBasis(
+	RX: number, RY: number, RZ: number, UX: number, UY: number, UZ: number, LX: number, LY: number, LZ: number
+): boolean
+	return math.abs(RX - 1) <= 1e-5
+		and math.abs(UY - 1) <= 1e-5
+		and math.abs(LZ + 1) <= 1e-5
+		and math.abs(RY) <= 1e-5
+		and math.abs(RZ) <= 1e-5
+		and math.abs(UX) <= 1e-5
+		and math.abs(UZ) <= 1e-5
+		and math.abs(LX) <= 1e-5
+		and math.abs(LY) <= 1e-5
+end
+
+--[=[
+	Sets or clears the `IsAabb` bit (`bit 6`) on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@param IsAabb boolean -- Whether the entity uses the identity AABB basis.
+]=]
+function SettingsComponent.SetIsAabb(Id: number, BitfieldBuffer: buffer, IsAabb: boolean)
+	const Raw = EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer) :: number
+	EcsBitfieldHelper.WriteRaw(
+		Id, BitfieldBuffer, if IsAabb then bit32.bor(Raw, IS_AABB_MASK) else bit32.band(Raw, bit32.bnot(IS_AABB_MASK))
+	)
+end
+
+--[=[
+	Returns whether the `IsAabb` bit (`bit 6`) is set on `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@param BitfieldBuffer buffer -- Target settings buffer.
+	@return boolean -- True when `IsAabb` is enabled.
+]=]
+function SettingsComponent.IsAabb(Id: number, BitfieldBuffer: buffer): boolean
+	return bit32.btest(EcsBitfieldHelper.ReadRaw(Id, BitfieldBuffer), IS_AABB_MASK)
+end
+
+--[=[
 	Writes `OopId` (`0..1023`) into bits `22..31` and updates `HAS_OOP_BIT`.
 
 	@param Id number -- 1-based entity ID.
@@ -279,7 +423,7 @@ function SettingsComponent.CreateStorage(MaxEntitiesOverride: number?): EcsTypes
 		const DirOff = Slot * DIRECTION_STRIDE
 		buffer.writef32(DirectionBuf, DirOff, 1)
 		buffer.writef32(DirectionBuf, DirOff + 16, 1)
-		buffer.writef32(DirectionBuf, DirOff + 32, 1)
+		buffer.writef32(DirectionBuf, DirOff + 32, -1)
 	end
 
 	return {
@@ -310,10 +454,8 @@ end
 function SettingsComponent.MarkDirty(Id: number, Storage: EcsTypes.EcsStorageTable)
 	const ZeroIdx = Id - 1
 	const DirtyFlags = Storage.DirtyFlags
-	if DirtyFlags and ZeroIdx >= 0 and ZeroIdx < buffer.len(DirtyFlags) then
-		if buffer.readu8(DirtyFlags, ZeroIdx) == 0 then
-			buffer.writeu8(DirtyFlags, ZeroIdx, 1)
-		end
+	if DirtyFlags and ZeroIdx >= 0 and ZeroIdx < buffer.len(DirtyFlags) and buffer.readu8(DirtyFlags, ZeroIdx) == 0 then
+		buffer.writeu8(DirtyFlags, ZeroIdx, 1)
 	end
 	const VersionBuf = Storage.VersionBuffer
 	if VersionBuf and ZeroIdx >= 0 and (ZeroIdx + 1) * 4 <= buffer.len(VersionBuf) then

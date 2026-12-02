@@ -10,8 +10,28 @@ const EcsConfigs = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild
 
 -- Configs --
 const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
+const ALL_FACES_MASK = 0x3F :: number
 
 -- Tables --
+const FACE_TOKEN_TO_MASK: { [string]: number } = {
+	front = 0x01,
+	["+z"] = 0x01,
+	back = 0x02,
+	["-z"] = 0x02,
+	top = 0x04,
+	upper = 0x04,
+	["+y"] = 0x04,
+	bottom = 0x08,
+	lower = 0x08,
+	["-y"] = 0x08,
+	right = 0x10,
+	["+x"] = 0x10,
+	left = 0x20,
+	["-x"] = 0x20,
+	all = 0x3F,
+	none = 0x00,
+}
+
 local EcsBitfieldHelper = {}
 
 -- Functions --
@@ -85,6 +105,59 @@ function EcsBitfieldHelper.ReadVector3(TargetBuffer: buffer, Offset: number): Ve
 		buffer.readf32(TargetBuffer, Offset + 4),
 		buffer.readf32(TargetBuffer, Offset + 8)
 	)
+end
+
+--[=[
+	Resolves the 6-bit cube `FaceMask` (`0..63`) from `BasePart` attributes:
+	`FaceMask` (number), `VisibleFaces` (comma/space-separated face names), or
+	individual `FaceFront`/`FaceBack`/`FaceTop`/`FaceBottom`/`FaceRight`/`FaceLeft` booleans.
+	@param Part BasePart -- Source workspace part.
+	@return number -- 6-bit face visibility mask (defaults to `0x3F` = all 6 faces).
+]=]
+function EcsBitfieldHelper.ResolvePartFaceMask(Part: BasePart): number
+	const RawMask = Part:GetAttribute("FaceMask")
+	if typeof(RawMask) == "number" then
+		return EcsBitfieldHelper.SanitizeUInt(RawMask, ALL_FACES_MASK)
+	end
+
+	const VisibleAttr = Part:GetAttribute("VisibleFaces")
+	if typeof(VisibleAttr) == "string" then
+		local Mask = 0 :: number
+		for Token: string in string.gmatch(string.lower(VisibleAttr), "[%a%+%-]+") do
+			const Bit = FACE_TOKEN_TO_MASK[Token]
+			if Bit ~= nil then
+				Mask = bit32.bor(Mask, Bit)
+			end
+		end
+		return Mask
+	end
+
+	local Mask = ALL_FACES_MASK :: number
+	if Part:GetAttribute("FaceFront") == false then Mask = bit32.band(Mask, bit32.bnot(0x01)) end
+	if Part:GetAttribute("FaceBack") == false then Mask = bit32.band(Mask, bit32.bnot(0x02)) end
+	if Part:GetAttribute("FaceTop") == false then Mask = bit32.band(Mask, bit32.bnot(0x04)) end
+	if Part:GetAttribute("FaceBottom") == false then Mask = bit32.band(Mask, bit32.bnot(0x08)) end
+	if Part:GetAttribute("FaceRight") == false then Mask = bit32.band(Mask, bit32.bnot(0x10)) end
+	if Part:GetAttribute("FaceLeft") == false then Mask = bit32.band(Mask, bit32.bnot(0x20)) end
+	return Mask
+end
+
+--[=[
+	Resolves whether `Part` should cast planar shadows from `ShadowToggle` / `CastShadow`
+	attributes, falling back to `Part.CastShadow`.
+	@param Part BasePart -- Source workspace part.
+	@return boolean -- True when shadow casting is enabled.
+]=]
+function EcsBitfieldHelper.ResolvePartCastShadow(Part: BasePart): boolean
+	const ShadowToggleAttr = Part:GetAttribute("ShadowToggle")
+	if typeof(ShadowToggleAttr) == "boolean" then
+		return ShadowToggleAttr
+	end
+	const CastShadowAttr = Part:GetAttribute("CastShadow")
+	if typeof(CastShadowAttr) == "boolean" then
+		return CastShadowAttr
+	end
+	return Part.CastShadow
 end
 
 return EcsBitfieldHelper

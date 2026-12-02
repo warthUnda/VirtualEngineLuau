@@ -45,6 +45,7 @@ return function()
 	const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 	const TestHelper = require(script.Parent.Parent:WaitForChild("TestHelper"))
 
+	-- Functions --
 	describe("SharedGameplay Main System Facades", function()
 		it("exposes Bvh build, raycast, line-of-sight, wall distance, and ground height queries", function()
 			const FloorA = BvhFacade.NewTriangle(Vector3.new(-20, 0, -20), Vector3.new(20, 0, -20), Vector3.new(20, 0, 20))
@@ -162,7 +163,7 @@ return function()
 			const MaxRecompute, RebuildInterval, SkySamples = ControllerTheoryFacade.InterpretAtmosphere(100)
 			expect(MaxRecompute > 0).to.equal(true)
 			expect(RebuildInterval > 0).to.equal(true)
-			expect(SkySamples).to.equal(9)
+			expect(SkySamples).to.equal(17)
 
 			ControllerTheoryFacade.SetEnabled(PrevEnabled)
 		end)
@@ -310,17 +311,40 @@ return function()
 	end)
 
 	describe("SharedGameplay Config Variables", function()
-		it("ControllerTheory writes reserve in milliseconds and applies it live", function()
+		it("ControllerTheory writes target FPS, headroom, and reserve in milliseconds and applies them live", function()
 			const State = ControllerTheoryFacade.GetState()
+			const PrevTargetFps = ControllerTheoryFacade.ControllerTargetFPS
+			const PrevTargetFrameTime = ControllerTheoryFacade.ControllerTargetFrameTime
+			const PrevHeadroom = ControllerTheoryFacade.ControllerHeadroomMs
 			const PrevReserve = ControllerTheoryFacade.ControllerFreeTimeReserve
 			const PrevRenderer = ControllerTheoryFacade.ControllerRendererWeight
 			const PrevAtmosphere = ControllerTheoryFacade.ControllerAtmosphereWeight
 			const PrevEnabled = ControllerTheoryFacade.ControllerEnabled
 
+			expect(PrevTargetFps).to.equal(40)
+			expect(PrevTargetFrameTime).to.be.near(0.025, 1e-9)
+			expect(PrevHeadroom).to.equal(2)
+
+			ControllerTheoryFacade.ControllerTargetFPS = 50
+			ControllerTheoryFacade.ControllerHeadroomMs = 6
+			ControllerTheoryFacade.Apply()
+			expect(State.TargetFrameTime).to.be.near(0.020, 1e-9)
+			expect(State.Headroom).to.be.near(0.006, 1e-9)
+			expect(State.FreeTimeReserve).to.be.near(0.006, 1e-9)
+			expect(State.UsableFrameTime).to.be.near(0.014, 1e-9)
+			expect(ControllerTheoryFacade.GetUsableFrameTime()).to.be.near(0.014, 1e-9)
+
+			ControllerTheoryFacade.ControllerTargetFrameTime = 0.025
+			ControllerTheoryFacade.Apply()
+			expect(State.TargetFrameTime).to.be.near(0.025, 1e-9)
+			expect(ControllerTheoryFacade.ControllerTargetFPS).to.be.near(40, 1e-6)
+
 			ControllerTheoryFacade.ControllerFreeTimeReserve = 4
 			ControllerTheoryFacade.Apply()
 			expect(ControllerTheoryFacade.ControllerFreeTimeReserve).to.equal(4)
 			expect(State.FreeTimeReserve).to.be.near(0.004, 1e-9)
+			expect(State.Headroom).to.be.near(0.004, 1e-9)
+			expect(State.UsableFrameTime).to.be.near(0.021, 1e-9)
 
 			ControllerTheoryFacade.ControllerRendererWeight = 3
 			ControllerTheoryFacade.ControllerAtmosphereWeight = 1
@@ -335,6 +359,9 @@ return function()
 			ControllerTheoryFacade.Apply()
 			expect(ControllerTheoryFacade.IsEnabled()).to.equal(false)
 
+			ControllerTheoryFacade.ControllerTargetFPS = PrevTargetFps
+			ControllerTheoryFacade.ControllerTargetFrameTime = PrevTargetFrameTime
+			ControllerTheoryFacade.ControllerHeadroomMs = PrevHeadroom
 			ControllerTheoryFacade.ControllerFreeTimeReserve = PrevReserve
 			ControllerTheoryFacade.ControllerRendererWeight = PrevRenderer
 			ControllerTheoryFacade.ControllerAtmosphereWeight = PrevAtmosphere
@@ -364,6 +391,12 @@ return function()
 		end)
 
 		it("Render, Camera and Player expose config variables", function()
+			expect(RenderFacade.RenderTargetFPS).to.equal(0)
+			expect(RenderFacade.RenderWidth >= 800).to.equal(true)
+			expect(RenderFacade.RenderHeight >= 600).to.equal(true)
+			expect(RenderFacade.ShadowMaxCasters >= 1).to.equal(true)
+			expect(RenderFacade.ShadowDistance >= 180).to.equal(true)
+			expect(RenderFacade.ShadowMaxReceivers >= 8).to.equal(true)
 			const PrevBvh = RenderFacade.UseBvhCulling
 			RenderFacade.UseBvhCulling = not PrevBvh
 			expect(RenderFacade.UseBvhCulling).to.equal(not PrevBvh)

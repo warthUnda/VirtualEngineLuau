@@ -3,6 +3,7 @@
 --!optimize 2
 
 --[=[
+	@class RenderCubeStageHelper
 	Specialized fast-path staging for oriented and axis-aligned Cube entities (`ShapeId = 0`).
 	Evaluates visible face axes prior to projection so hidden back corners avoid `1 / Z` divides.
 ]=]
@@ -15,6 +16,7 @@ const RenderConfig =
 	require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const RenderMath = require(script.Parent.Parent:WaitForChild("RenderMath"))
 const RenderEmitHelper = require(script.Parent:WaitForChild("RenderEmitHelper"))
+const RenderAabbStageHelper = require(script.Parent:WaitForChild("RenderAabbStageHelper"))
 
 -- Configs --
 const NEAR_CLIP = RenderConfig.RenderNearClip :: number
@@ -46,9 +48,10 @@ local RenderCubeStageHelper = {}
 	@param TileZ number -- UV repeat count along local Z.
 	@param Cam RenderMath.CameraFrame -- Active camera frame.
 	@param SunVec vector -- Normalized world-space sun direction.
-	@param Scratch any -- Stage clip/projection scratch buffers.
-	@param Out any -- Stage triangle output buffers.
+	@param Scratch RenderMath.ClipScratch -- Stage clip/projection scratch buffers.
+	@param Out RenderEmitHelper.StageOutput -- Stage triangle output buffers.
 	@param _Cb any? -- Optional legacy callback table kept for signature compatibility.
+	@param FaceMask number? -- Optional 6-bit cube face visibility mask (`+Z,-Z,+Y,-Y,+X,-X`, defaults to `0x3F`).
 ]=]
 function RenderCubeStageHelper.StageCubeEntity(
 	PosBuf: buffer,
@@ -67,8 +70,13 @@ function RenderCubeStageHelper.StageCubeEntity(
 	SunVec: vector,
 	Scratch: RenderMath.ClipScratch,
 	Out: RenderEmitHelper.StageOutput,
-	_Cb: any?
+	_Cb: any?,
+	FaceMask: number?
 )
+	const ActiveFaceMask = if FaceMask ~= nil then FaceMask else 0x3F :: number
+	if ActiveFaceMask == 0 then
+		return
+	end
 	const HX = buffer.readf32(SizeBuf, CompOff) * 0.5 :: number
 	const HY = buffer.readf32(SizeBuf, CompOff + 4) * 0.5 :: number
 	const HZ = buffer.readf32(SizeBuf, CompOff + 8) * 0.5 :: number
@@ -84,46 +92,30 @@ function RenderCubeStageHelper.StageCubeEntity(
 	const RightXVal = buffer.readf32(DirBuf, DirOff) :: number
 	const UpYVal = buffer.readf32(DirBuf, DirOff + 16) :: number
 	const LookZVal = buffer.readf32(DirBuf, DirOff + 32) :: number
-	const IsIdentityAxis = (RightXVal == 1 and UpYVal == 1 and LookZVal == -1 and Cam.CamColX ~= nil) :: boolean
-
-	local CamR: vector, CamU: vector, CamL: vector
-	local MaxZ: number, MinZ: number
-	local LCamX: number, LCamY: number, LCamZ: number
-	local SunX, SunY, SunZ = 0 :: number, 0 :: number, 0 :: number
-	local CenterX: number, CenterY: number
-	local AbsExt: vector
-
-	if IsIdentityAxis then
-		const ColX = Cam.CamColX :: vector
-		const ColY = Cam.CamColY :: vector
-		const ColZ = Cam.CamColZ :: vector
-		CamR, CamU, CamL = ColX * HX, ColY * HY, -ColZ * HZ
-		AbsExt = vector.abs(CamR) + vector.abs(CamU) + vector.abs(CamL)
-		MaxZ, MinZ = CenterZ + AbsExt.z, CenterZ - AbsExt.z
-		if MaxZ < NEAR_CLIP or MinZ > FAR_CLIP then
-			return
-		end
-		CenterX, CenterY = vector.dot(Rel, Cam.Right), vector.dot(Rel, Cam.Up)
-		LCamX, LCamY, LCamZ = -Rel.x, -Rel.y, Rel.z
-	else
-		const RightA = vector.create(RightXVal, buffer.readf32(DirBuf, DirOff + 4), buffer.readf32(DirBuf, DirOff + 8))
-		const UpA = vector.create(buffer.readf32(DirBuf, DirOff + 12), UpYVal, buffer.readf32(DirBuf, DirOff + 20))
-		const LookA = vector.create(buffer.readf32(DirBuf, DirOff + 24), buffer.readf32(DirBuf, DirOff + 28), LookZVal)
-		const WR, WU, WL = RightA * HX, UpA * HY, LookA * HZ
-		const RZ, UZ, LZ = vector.dot(WR, Cam.Look), vector.dot(WU, Cam.Look), vector.dot(WL, Cam.Look)
-		const ExtZ = math.abs(RZ) + math.abs(UZ) + math.abs(LZ) :: number
-		MaxZ, MinZ = CenterZ + ExtZ, CenterZ - ExtZ
-		if MaxZ < NEAR_CLIP or MinZ > FAR_CLIP then
-			return
-		end
-		CenterX, CenterY = vector.dot(Rel, Cam.Right), vector.dot(Rel, Cam.Up)
-		CamR = vector.create(vector.dot(WR, Cam.Right), vector.dot(WR, Cam.Up), RZ)
-		CamU = vector.create(vector.dot(WU, Cam.Right), vector.dot(WU, Cam.Up), UZ)
-		CamL = vector.create(vector.dot(WL, Cam.Right), vector.dot(WL, Cam.Up), LZ)
-		AbsExt = vector.abs(CamR) + vector.abs(CamU) + vector.abs(CamL)
-		LCamX, LCamY, LCamZ = -vector.dot(Rel, RightA), -vector.dot(Rel, UpA), -vector.dot(Rel, LookA)
-		SunX, SunY, SunZ = vector.dot(RightA, SunVec), vector.dot(UpA, SunVec), vector.dot(LookA, SunVec)
+	if RightXVal == 1 and UpYVal == 1 and LookZVal == -1 and Cam.CamColX ~= nil then
+		RenderAabbStageHelper.StageAabbCubeEntity(
+			PosBuf, SizeBuf, CompOff, PartR, PartG, PartB, TextureId, TileX, TileY, TileZ, Cam, Scratch, Out, ActiveFaceMask
+		)
+		return
 	end
+
+	const RightA = vector.create(RightXVal, buffer.readf32(DirBuf, DirOff + 4), buffer.readf32(DirBuf, DirOff + 8))
+	const UpA = vector.create(buffer.readf32(DirBuf, DirOff + 12), UpYVal, buffer.readf32(DirBuf, DirOff + 20))
+	const LookA = vector.create(buffer.readf32(DirBuf, DirOff + 24), buffer.readf32(DirBuf, DirOff + 28), LookZVal)
+	const WR, WU, WL = RightA * HX, UpA * HY, LookA * HZ
+	const RZ, UZ, LZ = vector.dot(WR, Cam.Look), vector.dot(WU, Cam.Look), vector.dot(WL, Cam.Look)
+	const ExtZ = math.abs(RZ) + math.abs(UZ) + math.abs(LZ) :: number
+	const MaxZ, MinZ = CenterZ + ExtZ, CenterZ - ExtZ
+	if MaxZ < NEAR_CLIP or MinZ > FAR_CLIP then
+		return
+	end
+	const CenterX, CenterY = vector.dot(Rel, Cam.Right), vector.dot(Rel, Cam.Up)
+	const CamR = vector.create(vector.dot(WR, Cam.Right), vector.dot(WR, Cam.Up), RZ)
+	const CamU = vector.create(vector.dot(WU, Cam.Right), vector.dot(WU, Cam.Up), UZ)
+	const CamL = vector.create(vector.dot(WL, Cam.Right), vector.dot(WL, Cam.Up), LZ)
+	const AbsExt = vector.abs(CamR) + vector.abs(CamU) + vector.abs(CamL)
+	const LCamX, LCamY, LCamZ = -vector.dot(Rel, RightA), -vector.dot(Rel, UpA), -vector.dot(Rel, LookA)
+	const SunX, SunY, SunZ = vector.dot(RightA, SunVec), vector.dot(UpA, SunVec), vector.dot(LookA, SunVec)
 
 	const ClampedMaxZ = math.max(MaxZ, NEAR_CLIP) :: number
 	const ExtX, ExtY = AbsExt.x, AbsExt.y
@@ -138,18 +130,18 @@ function RenderCubeStageHelper.StageCubeEntity(
 
 	const Focal = Cam.FocalLength :: number
 	if MinZ >= NEAR_CLIP then
-		const SubPixelLimit = 0.25 * MinZ :: number
+		const SubPixelLimit = (Cam.SubPixelCull or 0.25) * MinZ :: number
 		if ExtX * Focal < SubPixelLimit and ExtY * Focal < SubPixelLimit then
 			return
 		end
 	end
 
-	const PosZ = (LCamZ > HZ - 1e-3) :: boolean
-	const NegZ = (not PosZ and LCamZ < -HZ + 1e-3) :: boolean
-	const PosY = (LCamY > HY - 1e-3) :: boolean
-	const NegY = (not PosY and LCamY < -HY + 1e-3) :: boolean
-	const PosX = (LCamX > HX - 1e-3) :: boolean
-	const NegX = (not PosX and LCamX < -HX + 1e-3) :: boolean
+	const PosZ = bit32.btest(ActiveFaceMask, 0x01) and (LCamZ > HZ - 1e-3) :: boolean
+	const NegZ = bit32.btest(ActiveFaceMask, 0x02) and (not PosZ and LCamZ < -HZ + 1e-3) :: boolean
+	const PosY = bit32.btest(ActiveFaceMask, 0x04) and (LCamY > HY - 1e-3) :: boolean
+	const NegY = bit32.btest(ActiveFaceMask, 0x08) and (not PosY and LCamY < -HY + 1e-3) :: boolean
+	const PosX = bit32.btest(ActiveFaceMask, 0x10) and (LCamX > HX - 1e-3) :: boolean
+	const NegX = bit32.btest(ActiveFaceMask, 0x20) and (not PosX and LCamX < -HX + 1e-3) :: boolean
 	if not (PosZ or NegZ or PosY or NegY or PosX or NegX) then
 		return
 	end
@@ -227,24 +219,24 @@ function RenderCubeStageHelper.StageCubeEntity(
 		end
 
 		if PosZ then
-			const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 1) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunZ)
+			const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunZ)
 			RenderEmitHelper.EmitProjectedQuad(Out, MaxW, MaxH, X1, Y1, IZ1, X4, Y4, IZ4, X3, Y3, IZ3, X2, Y2, IZ2, TileX, TileY, Col, TextureId)
 		elseif NegZ then
-			const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 2) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunZ)
+			const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunZ)
 			RenderEmitHelper.EmitProjectedQuad(Out, MaxW, MaxH, X5, Y5, IZ5, X6, Y6, IZ6, X7, Y7, IZ7, X8, Y8, IZ8, TileX, TileY, Col, TextureId)
 		end
 		if PosY then
-			const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 3) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunY)
+			const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunY)
 			RenderEmitHelper.EmitProjectedQuad(Out, MaxW, MaxH, X3, Y3, IZ3, X4, Y4, IZ4, X8, Y8, IZ8, X7, Y7, IZ7, TileX, TileZ, Col, TextureId)
 		elseif NegY then
-			const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 4) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunY)
+			const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunY)
 			RenderEmitHelper.EmitProjectedQuad(Out, MaxW, MaxH, X1, Y1, IZ1, X2, Y2, IZ2, X6, Y6, IZ6, X5, Y5, IZ5, TileX, TileZ, Col, TextureId)
 		end
 		if PosX then
-			const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 5) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunX)
+			const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunX)
 			RenderEmitHelper.EmitProjectedQuad(Out, MaxW, MaxH, X2, Y2, IZ2, X3, Y3, IZ3, X7, Y7, IZ7, X6, Y6, IZ6, TileZ, TileY, Col, TextureId)
 		elseif NegX then
-			const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 6) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunX)
+			const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunX)
 			RenderEmitHelper.EmitProjectedQuad(Out, MaxW, MaxH, X1, Y1, IZ1, X5, Y5, IZ5, X8, Y8, IZ8, X4, Y4, IZ4, TileZ, TileY, Col, TextureId)
 		end
 		return
@@ -267,24 +259,24 @@ function RenderCubeStageHelper.StageCubeEntity(
 	end
 
 	if PosZ then
-		const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 1) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunZ)
+		const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunZ)
 		RenderEmitHelper.SubmitClippedFace(Scratch, Cam, Out, 0, 36, 24, 12, TileX, TileY, Col, TextureId)
 	elseif NegZ then
-		const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 2) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunZ)
+		const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunZ)
 		RenderEmitHelper.SubmitClippedFace(Scratch, Cam, Out, 48, 60, 72, 84, TileX, TileY, Col, TextureId)
 	end
 	if PosY then
-		const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 3) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunY)
+		const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunY)
 		RenderEmitHelper.SubmitClippedFace(Scratch, Cam, Out, 24, 36, 84, 72, TileX, TileZ, Col, TextureId)
 	elseif NegY then
-		const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 4) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunY)
+		const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunY)
 		RenderEmitHelper.SubmitClippedFace(Scratch, Cam, Out, 0, 12, 60, 48, TileX, TileZ, Col, TextureId)
 	end
 	if PosX then
-		const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 5) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunX)
+		const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, SunX)
 		RenderEmitHelper.SubmitClippedFace(Scratch, Cam, Out, 12, 24, 72, 60, TileZ, TileY, Col, TextureId)
 	elseif NegX then
-		const Col = if IsIdentityAxis then RenderEmitHelper.PackIdentityCubeFace(PartR, PartG, PartB, TextureId, 6) else RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunX)
+		const Col = RenderEmitHelper.PackLitColorFromNdl(PartR, PartG, PartB, -SunX)
 		RenderEmitHelper.SubmitClippedFace(Scratch, Cam, Out, 0, 48, 84, 36, TileZ, TileY, Col, TextureId)
 	end
 end

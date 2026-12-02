@@ -7,11 +7,14 @@
 	Pure closed-loop PD + ceiling-probe budget allocation and channel stepping math.
 ]=]
 
+-- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
+-- Libraries --
 const ControllerTheoryConfig =
 	require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("ControllerTheoryConfig"))
 
+-- Configs --
 const MIN_SCORE = ControllerTheoryConfig.ControllerMinScore :: number
 const MAX_SCORE = ControllerTheoryConfig.ControllerMaxScore :: number
 const MILLISECONDS_PER_SECOND = 1000 :: number
@@ -44,8 +47,10 @@ export type ChannelState = {
 	ScoreFromLoadFraction: ScoreFromLoadFn?,
 }
 
+-- Tables --
 local ControllerTheoryMath = {}
 
+-- Local Functions --
 local function defaultLoadFraction(RawScore: number): number
 	return math.clamp(RawScore, MIN_SCORE, MAX_SCORE) / MAX_SCORE
 end
@@ -54,8 +59,15 @@ local function defaultScoreFromLoad(LoadFraction: number): number
 	return math.clamp(LoadFraction * MAX_SCORE, MIN_SCORE, MAX_SCORE)
 end
 
+-- Functions --
+-- ============================================================================
+-- 1. BUDGET ALLOCATION & CHANNEL STEPPING
+-- ============================================================================
+
 --[=[
 	Rounds and clamps a raw quality score to `[MIN_SCORE, MAX_SCORE]` (`NaN` -> `MAX_SCORE`).
+	@param Score number -- Raw quality score.
+	@return number -- Integer score clamped to `[MIN_SCORE, MAX_SCORE]`.
 ]=]
 function ControllerTheoryMath.ClampScore(Score: number): number
 	if Score ~= Score then
@@ -65,8 +77,30 @@ function ControllerTheoryMath.ClampScore(Score: number): number
 end
 
 --[=[
+	Computes usable frame budget in seconds (`max(1e-4, TargetFrameTime - HeadroomSeconds)`).
+	@param TargetFrameTime number -- Target frame duration in seconds (`1 / TargetFPS`).
+	@param HeadroomSeconds number -- Reserved headroom in seconds.
+	@return number -- Usable managed frame budget in seconds.
+]=]
+function ControllerTheoryMath.ComputeUsableFrameTime(TargetFrameTime: number, HeadroomSeconds: number): number
+	const SafeTarget = math.max(1e-4, TargetFrameTime) :: number
+	const SafeHeadroom = math.max(0, HeadroomSeconds) :: number
+	return math.max(1e-4, SafeTarget - SafeHeadroom)
+end
+
+--[=[
 	Computes non-managed frame overhead and distributes remaining usable budget
-	between `Renderer` and `Atmosphere` channels with mutual slack sharing.
+	(`TargetFrameTime - Headroom - OtherSystemsTime`) between `Renderer` and
+	`Atmosphere` channels with mutual slack sharing.
+	@param TotalFrameTime number -- Total elapsed frame duration in seconds.
+	@param AtmosphereFrameTime number -- Measured atmosphere CPU duration in seconds.
+	@param RendererFrameTime number -- Measured renderer CPU duration in seconds.
+	@param WhereInFrame number -- Elapsed seconds since `FrameStartClock`.
+	@param TargetFrameTime number -- Target frame duration in seconds.
+	@param RendererWeight number -- Relative renderer channel weight.
+	@param AtmosphereWeight number -- Relative atmosphere channel weight.
+	@param HeadroomSeconds number? -- Optional headroom override in seconds.
+	@return (number, number, number, number) -- `(OtherSystemsTime, OtherMinusTarget, RendererBudget, AtmosphereBudget)`.
 ]=]
 function ControllerTheoryMath.ComputeBudgetAllocation(
 	TotalFrameTime: number,
@@ -76,14 +110,15 @@ function ControllerTheoryMath.ComputeBudgetAllocation(
 	TargetFrameTime: number,
 	RendererWeight: number,
 	AtmosphereWeight: number,
-	FreeTimeReserve: number?
+	HeadroomSeconds: number?
 ): (number, number, number, number)
 	const SafeTotal = math.max(0, TotalFrameTime) :: number
 	const SafeAtmo = math.max(0, AtmosphereFrameTime) :: number
 	const SafeRenderer = math.max(0, RendererFrameTime) :: number
 	const SafeWhere = math.max(0, WhereInFrame) :: number
-	const SafeReserve = math.max(0, (FreeTimeReserve or (ControllerTheoryConfig.ControllerFreeTimeReserve :: number) / MILLISECONDS_PER_SECOND) :: number) :: number
-	const UsableTargetTime = math.max(1e-4, TargetFrameTime - SafeReserve) :: number
+	const DefaultHeadroom = (ControllerTheoryConfig.ControllerHeadroomMs :: number) / MILLISECONDS_PER_SECOND :: number
+	const SafeHeadroom = math.max(0, (HeadroomSeconds or DefaultHeadroom) :: number) :: number
+	const UsableTargetTime = ControllerTheoryMath.ComputeUsableFrameTime(TargetFrameTime, SafeHeadroom) :: number
 	const ManagedSum = SafeAtmo + SafeRenderer :: number
 
 	const EffectiveFrameSpan = math.max(SafeTotal, SafeWhere) :: number
@@ -107,6 +142,11 @@ end
 
 --[=[
 	Steps a single quality channel using asymmetric PD gains and adaptive ceiling probing.
+	@param Channel ChannelState -- Mutable channel state table updated in place.
+	@param AllocatedBudget number -- Allocated budget for this channel in seconds.
+	@param MeasuredTime number -- Measured channel execution time in seconds.
+	@param TargetFrameTime number -- Target frame duration in seconds.
+	@param UpscaleOnly boolean? -- When true, skips quality drops on budget overrun.
 ]=]
 function ControllerTheoryMath.StepChannel(
 	Channel: ChannelState,

@@ -8,22 +8,28 @@
 	adaptive sampling, `ControllerTheory`, and headless `Renderer` frame execution.
 ]=]
 
+-- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 const Players = game:GetService("Players") :: Players
 
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const SystemsFolder = SharedFolder:WaitForChild("Systems")
 const RenderFolder = SystemsFolder:WaitForChild("Render")
 const ClientFolder = Players.LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client")
 
+-- Libraries --
 const EcsStorage = require(ClientFolder:WaitForChild("EcsStorage"))
 const SkyOcclusion = require(ClientFolder:WaitForChild("SkyOcclusion"))
+const Sun = require(ClientFolder:WaitForChild("Sun"))
+const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const ControllerTheory = require(SystemsFolder:WaitForChild("ControllerTheory"))
 const RendererModuleFolder = RenderFolder:WaitForChild("Renderer")
 const Renderer = require(RendererModuleFolder)
 const SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"))
 const ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 
+-- Functions --
 return function()
 	describe("Client EcsStorage & SkyOcclusion", function()
 		it("exposes 4-byte aligned ECS storage and adaptive SkyOcclusion sample count", function()
@@ -108,6 +114,7 @@ return function()
 				GuiName = "HeadlessSpecGui",
 				Storage = IsolatedStorage,
 				MatchViewportAspect = false,
+				TargetFps = 0,
 			})
 			const RendererAny = TestRenderer :: { [string]: any }
 			expect(RendererAny.CachedCameraCFrame).to.equal(nil)
@@ -137,6 +144,65 @@ return function()
 			end
 
 			TestRenderer:Destroy()
+			HostFolder:Destroy()
+		end)
+
+		it("renders every frame by default without frame skipping and still paces when TargetFps is set", function()
+			const LifecycleModule = RendererModuleFolder:FindFirstChild("RendererLifecycleHelper") :: ModuleScript?
+			const StateModule = RendererModuleFolder:FindFirstChild("RendererStateHelper") :: ModuleScript?
+			expect(LifecycleModule ~= nil and StateModule ~= nil).to.equal(true)
+			if not LifecycleModule or not StateModule then
+				return
+			end
+			const RendererLifecycleHelper = require(LifecycleModule)
+			const RendererStateHelper = require(StateModule)
+
+			const IsolatedStorage = SettingsComponent.CreateStorage(4)
+			const HostFolder = Instance.new("Folder")
+			const UncappedRenderer = RendererLifecycleHelper.New({
+				Width = 32,
+				Height = 32,
+				GuiName = "UncappedSpecGui",
+				Storage = IsolatedStorage,
+				MatchViewportAspect = false,
+			})
+			expect(UncappedRenderer.TargetFps).to.equal(0)
+			expect(UncappedRenderer.MinFrameInterval).to.equal(0)
+
+			UncappedRenderer:Init(HostFolder, false)
+			expect(UncappedRenderer:DrawFrame(IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)).to.equal(true)
+			expect(UncappedRenderer:DrawFrame(IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)).to.equal(true)
+			UncappedRenderer:Destroy()
+
+			const PacedRenderer = RendererLifecycleHelper.New({
+				Width = 32,
+				Height = 32,
+				GuiName = "PacingSpecGui",
+				Storage = IsolatedStorage,
+				MatchViewportAspect = false,
+				TargetFps = 40,
+			})
+			expect(PacedRenderer.TargetFps).to.equal(40)
+			expect(PacedRenderer.MinFrameInterval).to.be.near(1 / 40, 1e-6)
+
+			PacedRenderer:Init(HostFolder, false)
+			expect(PacedRenderer:DrawFrame(IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)).to.equal(true)
+			expect(PacedRenderer:DrawFrame(IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)).to.equal(false)
+
+			const SimState: any = { MinFrameInterval = 1 / 40, NextRenderClock = 0 }
+			local RenderedFrames = 0
+			for Tick = 0, 59 do
+				if RendererStateHelper.ShouldRenderFrame(SimState, 10 + Tick * (1 / 60)) then
+					RenderedFrames += 1
+				end
+			end
+			expect(RenderedFrames).to.equal(40)
+
+			-- After a long lag spike, render once and avoid burst catch-up on the immediate next tick.
+			expect(RendererStateHelper.ShouldRenderFrame(SimState, 12.0)).to.equal(true)
+			expect(RendererStateHelper.ShouldRenderFrame(SimState, 12.005)).to.equal(false)
+
+			PacedRenderer:Destroy()
 			HostFolder:Destroy()
 		end)
 
@@ -186,6 +252,7 @@ return function()
 			expect(MockState.FrameInFlight).to.equal(false)
 			expect(MockState.QuadRenderer.LastCompositedFrame).to.equal(7)
 			expect(math.abs((FeedbackTotal or 0) - 0.08) < 1e-5).to.equal(true)
+			expect(MockState.RasterInfo ~= nil).to.equal(true)
 			MockRenderer:Destroy()
 		end)
 
@@ -208,6 +275,39 @@ return function()
 			const FirstClear = SkyOcclusion.GetClearFraction(Vector3.new(0, 0.7, -0.7).Unit, math.rad(2.5))
 			const SecondClear = SkyOcclusion.GetClearFraction(Vector3.new(0, 0.7, -0.7).Unit, math.rad(2.5))
 			expect(FirstClear).to.equal(SecondClear)
+		end)
+
+		it("renders simplified frame-based Sun visuals without glare or ghost overlays", function()
+			const PlayerGui = Players.LocalPlayer:WaitForChild("PlayerGui") :: PlayerGui
+			const RenderGui = PlayerGui:FindFirstChild(RenderConfig.RendererScreenGuiName) :: ScreenGui?
+			Sun.Initialize()
+			if RenderGui ~= nil then
+				const Halo = RenderGui:FindFirstChild("SunHalo")
+				expect(Halo ~= nil).to.equal(true)
+				if Halo ~= nil then
+					expect(Halo:IsA("Frame")).to.equal(true)
+					expect(Halo:FindFirstChild("SunDisc") ~= nil).to.equal(true)
+				end
+				expect(RenderGui:FindFirstChild("SunGlare")).to.equal(nil)
+				expect(RenderGui:FindFirstChild("SunGhost1")).to.equal(nil)
+				expect(RenderGui:FindFirstChild("SunBloom")).to.equal(nil)
+			end
+
+			const IsolatedStorage = SettingsComponent.CreateStorage(4)
+			const MockRenderer: any = {
+				CurrentFrame = 2,
+				CullBvh = nil,
+				CameraFrame = {
+					Pos = vector.zero,
+					Right = vector.create(1, 0, 0),
+					Up = vector.create(0, 1, 0),
+					Look = vector.create(0, 0, -1),
+					FocalLength = 100,
+					Height = 100,
+				},
+			}
+			Sun.Step(1 / 60, MockRenderer, IsolatedStorage, 0)
+			expect(SkyOcclusion.GetSampleCount() >= 1).to.equal(true)
 		end)
 	end)
 end

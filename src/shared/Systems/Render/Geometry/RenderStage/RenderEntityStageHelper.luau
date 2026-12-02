@@ -2,12 +2,20 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class RenderEntityStageHelper
+	Top-level geometry staging dispatch for packed `EntitySlice` batches,
+	indexed `SortedIds` culling outputs, and contiguous ECS storage arrays.
+]=]
+
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
+
+-- Libraries --
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
@@ -15,10 +23,11 @@ const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForCh
 const VerticeFile = require(script.Parent.Parent:WaitForChild("Vertice"):WaitForChild("VerticeFile"))
 const RenderMath = require(script.Parent.Parent:WaitForChild("RenderMath"))
 const RenderCubeStageHelper = require(script.Parent:WaitForChild("RenderCubeStageHelper"))
+const RenderAabbStageHelper = require(script.Parent:WaitForChild("RenderAabbStageHelper"))
 const RenderShapeStageHelper = require(script.Parent:WaitForChild("RenderShapeStageHelper"))
 const RenderEmitHelper = require(script.Parent:WaitForChild("RenderEmitHelper"))
 
--- Settings --
+-- Configs --
 const AMBIENT_LIGHT = RenderConfig.AmbientLight :: number
 const DIFFUSE_LIGHT = 1 - AMBIENT_LIGHT :: number
 const ECS_COMPONENT_STRIDE = EcsConfigs.PositionStride :: number
@@ -32,6 +41,9 @@ const SHAPE_ID_BIT_OFFSET = SettingsComponent.ShapeIdBitOffset :: number
 const MAX_SHAPE_ID = SettingsComponent.MaxShapeId :: number
 const TEXTURE_ID_BIT_OFFSET = SettingsComponent.TextureIdBitOffset :: number
 const MAX_TEXTURE_ID = SettingsComponent.MaxTextureId :: number
+const FACE_MASK_BIT_OFFSET = SettingsComponent.FaceMaskBitOffset :: number
+const ALL_FACES_MASK = SettingsComponent.AllFacesMask :: number
+const IS_AABB_MASK = SettingsComponent.IsAabbMask :: number
 const MAX_TEXTURE_TILE_REPEAT = RenderConfig.MaxTextureTileRepeat :: number
 const VIRTUAL_SUB_BIT = 0x80000000 :: number
 const SUB_INDEX_MASK = 0x7FFFFFFF :: number
@@ -45,7 +57,13 @@ type LitCameraFrame = CameraFrame & {
 }
 
 export type EntitySlice = {
-	Count: number, PosBuf: buffer, SizeBuf: buffer, DirBuf: buffer, VisBuf: buffer, PropBuf: buffer,
+	Count: number,
+	PosBuf: buffer,
+	SizeBuf: buffer,
+	DirBuf: buffer,
+	VisBuf: buffer,
+	PropBuf: buffer,
+	CompactRotDir: boolean?,
 }
 
 export type StageScratch = RenderMath.ClipScratch & {
@@ -64,8 +82,10 @@ export type StageOutput = {
 	RowWorkDiff: buffer,
 }
 
--- Variables --
+-- Buffers
 const DefaultProjectedShapeVerts = buffer.create(VerticeFile.MaxShapeVertices * 12) :: buffer
+
+-- Tables --
 const DefaultEntitySlice: EntitySlice = {
 	Count = 0,
 	PosBuf = buffer.create(0),
@@ -73,6 +93,7 @@ const DefaultEntitySlice: EntitySlice = {
 	DirBuf = buffer.create(0),
 	VisBuf = buffer.create(0),
 	PropBuf = buffer.create(0),
+	CompactRotDir = false,
 }
 const ShapeTable = VerticeFile.ShapeData
 const DefaultShape = ShapeTable[0]
@@ -82,9 +103,8 @@ local RenderEntityStageHelper = {
 	PackLitColor = RenderEmitHelper.PackLitColor,
 }
 
--- Functions --
-
-local function syncLightState(Cam: CameraFrame): vector
+-- Local Functions --
+local function SyncLightState(Cam: CameraFrame): vector
 	const Lit = Cam :: LitCameraFrame
 	const SunVec = Lit.SunVec or DEFAULT_SUN_VEC
 	RenderEmitHelper.SetLightColors(
@@ -99,7 +119,7 @@ local function syncLightState(Cam: CameraFrame): vector
 	return SunVec
 end
 
-local function stageOneEntity(
+local function StageOneEntity(
 	PosBuf: buffer,
 	SizeBuf: buffer,
 	DirBuf: buffer,
@@ -108,6 +128,7 @@ local function stageOneEntity(
 	DirOff: number,
 	VisOff: number,
 	PropReg: number,
+	IsAabb: boolean,
 	Cam: CameraFrame,
 	SunVec: vector,
 	Scratch: StageScratch,
@@ -135,21 +156,43 @@ local function stageOneEntity(
 		else 1 :: number
 
 	if ShapeId == 0 then
-		RenderCubeStageHelper.StageCubeEntity(
-			PosBuf, SizeBuf, DirBuf, CompOff, DirOff,
-			PartR, PartG, PartB, TextureId, TileX, TileY, TileZ, Cam, SunVec, Scratch, Out, nil
-		)
+		const FaceMask = bit32.band(bit32.rshift(PropReg, FACE_MASK_BIT_OFFSET), ALL_FACES_MASK) :: number
+		if FaceMask == 0 then
+			return
+		end
+		if IsAabb then
+			RenderAabbStageHelper.StageAabbCubeEntity(
+				PosBuf, SizeBuf, CompOff,
+				PartR, PartG, PartB, TextureId, TileX, TileY, TileZ, Cam, Scratch, Out, FaceMask
+			)
+		else
+			RenderCubeStageHelper.StageCubeEntity(
+				PosBuf, SizeBuf, DirBuf, CompOff, DirOff,
+				PartR, PartG, PartB, TextureId, TileX, TileY, TileZ, Cam, SunVec, Scratch, Out, nil, FaceMask
+			)
+		end
 	else
 		RenderShapeStageHelper.StageShapeEntity(
 			ShapeTable[ShapeId] or DefaultShape,
 			PosBuf, SizeBuf, DirBuf, CompOff, DirOff,
-			PartR, PartG, PartB, TextureId, TileX, TileY, TileZ, Cam, SunVec, Scratch, ProjShapeVerts, Out
+			PartR, PartG, PartB, TextureId, TileX, TileY, TileZ, Cam, SunVec, Scratch, ProjShapeVerts, Out, IsAabb
 		)
 	end
 end
 
+-- Functions --
+-- ============================================================================
+-- 1. ENTITY SLICE & INDEXED STAGING
+-- ============================================================================
+
 --[=[
 	Stages a contiguous `EntitySlice` into `Out` (`UntexTris` + `TexTris`).
+
+	@param Slice EntitySlice -- Contiguous entity buffer slice.
+	@param Cam CameraFrame -- Active camera frame.
+	@param Scratch StageScratch -- Clip/projection scratch buffers.
+	@param Out StageOutput -- Target triangle output buffers.
+	@return (number, number) -- `(UntexCount, TexCount)`.
 ]=]
 function RenderEntityStageHelper.StageEntitySlice(
 	Slice: EntitySlice,
@@ -162,21 +205,31 @@ function RenderEntityStageHelper.StageEntitySlice(
 	if EntityCount <= 0 then
 		return 0, 0
 	end
-	const SunVec = syncLightState(Cam)
+	const SunVec = SyncLightState(Cam)
 	const PosBuf, SizeBuf, DirBuf, VisBuf, PropBuf =
 		Slice.PosBuf, Slice.SizeBuf, Slice.DirBuf, Slice.VisBuf, Slice.PropBuf
 	const ProjShapeVerts = Scratch.ProjectedShapeVerts or DefaultProjectedShapeVerts
+	const CompactRotDir = (Slice.CompactRotDir == true) :: boolean
+	local RotDirOff = 0 :: number
 
 	for Idx = 0, EntityCount - 1 do
-		stageOneEntity(
+		const PropReg = buffer.readu32(PropBuf, Idx * ECS_PROPERTIES_STRIDE) :: number
+		const IsAabb = bit32.btest(PropReg, IS_AABB_MASK) :: boolean
+		local DirOff = Idx * ECS_DIRECTION_STRIDE :: number
+		if not IsAabb and CompactRotDir then
+			DirOff = RotDirOff
+			RotDirOff += ECS_DIRECTION_STRIDE
+		end
+		StageOneEntity(
 			PosBuf,
 			SizeBuf,
 			DirBuf,
 			VisBuf,
 			Idx * ECS_COMPONENT_STRIDE,
-			Idx * ECS_DIRECTION_STRIDE,
+			DirOff,
 			Idx * ECS_VISUAL_STRIDE,
-			buffer.readu32(PropBuf, Idx * ECS_PROPERTIES_STRIDE),
+			PropReg,
+			IsAabb,
 			Cam,
 			SunVec,
 			Scratch,
@@ -189,6 +242,15 @@ end
 
 --[=[
 	Stages sorted front-to-back entity keys (`SortedIds` + `SubScratch`) directly from `Storage` without `Obj.Packed` copies.
+
+	@param Storage EcsTypes.EcsStorageTable -- Source ECS storage table.
+	@param SortedIds buffer -- Sorted `u32` entity/sub-cell key buffer.
+	@param Count number -- Number of active keys in `SortedIds`.
+	@param SubScratch any? -- Optional virtual subdivision scratch table.
+	@param Cam CameraFrame -- Active camera frame.
+	@param Scratch StageScratch -- Clip/projection scratch buffers.
+	@param Out StageOutput -- Target triangle output buffers.
+	@return (number, number) -- `(UntexCount, TexCount)`.
 ]=]
 function RenderEntityStageHelper.StageIndexedEntities(
 	Storage: EcsTypes.EcsStorageTable,
@@ -203,7 +265,7 @@ function RenderEntityStageHelper.StageIndexedEntities(
 	if Count <= 0 then
 		return 0, 0
 	end
-	const SunVec = syncLightState(Cam)
+	const SunVec = SyncLightState(Cam)
 	const SrcPos, SrcSize, SrcDir, SrcVis, SrcSet =
 		Storage.Position, Storage.Size, Storage.Direction, Storage.Visual, Storage.Settings
 	const ProjShapeVerts = Scratch.ProjectedShapeVerts or DefaultProjectedShapeVerts
@@ -216,7 +278,8 @@ function RenderEntityStageHelper.StageIndexedEntities(
 		if SubParents ~= nil and SubPos ~= nil and SubSize ~= nil and bit32.btest(Key, VIRTUAL_SUB_BIT) then
 			const SubIdx = bit32.band(Key, SUB_INDEX_MASK) - 1 :: number
 			const ParentIdx = buffer.readu32(SubParents, SubIdx * 4) :: number
-			stageOneEntity(
+			const PropReg = buffer.readu32(SrcSet, ParentIdx * ECS_PROPERTIES_STRIDE) :: number
+			StageOneEntity(
 				SubPos,
 				SubSize,
 				SrcDir,
@@ -224,7 +287,8 @@ function RenderEntityStageHelper.StageIndexedEntities(
 				SubIdx * ECS_COMPONENT_STRIDE,
 				ParentIdx * ECS_DIRECTION_STRIDE,
 				ParentIdx * ECS_VISUAL_STRIDE,
-				buffer.readu32(SrcSet, ParentIdx * ECS_PROPERTIES_STRIDE),
+				PropReg,
+				bit32.btest(PropReg, IS_AABB_MASK),
 				Cam,
 				SunVec,
 				Scratch,
@@ -232,7 +296,8 @@ function RenderEntityStageHelper.StageIndexedEntities(
 				Out
 			)
 		else
-			stageOneEntity(
+			const PropReg = buffer.readu32(SrcSet, Key * ECS_PROPERTIES_STRIDE) :: number
+			StageOneEntity(
 				SrcPos,
 				SrcSize,
 				SrcDir,
@@ -240,7 +305,8 @@ function RenderEntityStageHelper.StageIndexedEntities(
 				Key * ECS_COMPONENT_STRIDE,
 				Key * ECS_DIRECTION_STRIDE,
 				Key * ECS_VISUAL_STRIDE,
-				buffer.readu32(SrcSet, Key * ECS_PROPERTIES_STRIDE),
+				PropReg,
+				bit32.btest(PropReg, IS_AABB_MASK),
 				Cam,
 				SunVec,
 				Scratch,
@@ -254,6 +320,13 @@ end
 
 --[=[
 	Stages `[1 .. EntityCountOverride]` linearly from `Storage` into `Out`.
+
+	@param Storage EcsTypes.EcsStorageTable -- Source ECS storage table.
+	@param Cam CameraFrame -- Active camera frame.
+	@param Scratch StageScratch -- Clip/projection scratch buffers.
+	@param Out StageOutput -- Target triangle output buffers.
+	@param EntityCountOverride number? -- Optional high-water entity count override.
+	@return (number, number) -- `(UntexCount, TexCount)`.
 ]=]
 function RenderEntityStageHelper.StageEntitiesDual(
 	Storage: EcsTypes.EcsStorageTable,
@@ -271,6 +344,7 @@ function RenderEntityStageHelper.StageEntitiesDual(
 		return 0, 0
 	end
 	DefaultEntitySlice.Count = EntityCount
+	DefaultEntitySlice.CompactRotDir = false
 	DefaultEntitySlice.PosBuf, DefaultEntitySlice.SizeBuf = Storage.Position, Storage.Size
 	DefaultEntitySlice.DirBuf, DefaultEntitySlice.VisBuf, DefaultEntitySlice.PropBuf =
 		Storage.Direction, Storage.Visual, Storage.Settings

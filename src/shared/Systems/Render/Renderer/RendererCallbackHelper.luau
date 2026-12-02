@@ -2,146 +2,126 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class RendererCallbackHelper
+	Prep-worker orchestration (`RunPrepFrame`, `RunPrepRasterInfo`) and main-thread
+	band completion (`OnBandReturned`) feeding `Rasterizer.InfoBuffer` for pre-parallel
+	item organization without post-stage serial barriers.
+]=]
+
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
+const RasterizerFolder = RenderRoot:WaitForChild("Rasterizer")
 
+-- Libraries --
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const RenderingRep = require(RenderRoot:WaitForChild("RenderingRep"))
-const BufferHelper = require(RenderRoot:WaitForChild("Rasterizer"):WaitForChild("BufferHelper"))
-const RenderWorkerGateway = require(RenderRoot:WaitForChild("Rasterizer"):WaitForChild("RenderWorkerGateway"))
-const WorkerPartitionHelper = require(RenderRoot:WaitForChild("Rasterizer"):WaitForChild("WorkerPartitionHelper"))
+const Rasterizer = require(RasterizerFolder)
+const RasterInfoBuffer = Rasterizer.InfoBuffer
+const BufferHelper = require(RasterizerFolder:WaitForChild("BufferHelper"))
+const RenderWorkerGateway = require(RasterizerFolder:WaitForChild("RenderWorkerGateway"))
+const WorkerItemOrganizer = require(RasterizerFolder:WaitForChild("WorkerItemOrganizer"))
+const WorkerPartitionHelper = require(RasterizerFolder:WaitForChild("WorkerPartitionHelper"))
 const Culling = require(RenderRoot:WaitForChild("Culling"))
-const Geometry = require(RenderRoot:WaitForChild("Geometry"))
 const RenderMath = require(RenderRoot:WaitForChild("Geometry"):WaitForChild("RenderMath"))
 const VerticeFile = require(RenderRoot:WaitForChild("Geometry"):WaitForChild("Vertice"):WaitForChild("VerticeFile"))
 const Shadows = require(RenderRoot:WaitForChild("Shadows"))
-const QuadRendererHelper = require(RenderRoot:WaitForChild("QuadRenderer"):WaitForChild("QuadRendererHelper"))
+const WorkerPrepHelper = require(RenderRoot:WaitForChild("Worker"):WaitForChild("WorkerPrepHelper"))
 
--- Settings --
+-- Configs --
 const DEFAULT_WIDTH, DEFAULT_HEIGHT = RenderConfig.RenderWidth :: number, RenderConfig.RenderHeight :: number
 const ACTOR_COUNT = RenderConfig.ActorCount :: number
-const UNTEXTURED_STRIDE, TEXTURED_STRIDE = RenderConfig.UntexturedBufferLayoutSize :: number, RenderConfig.RenderBufferLayoutSize :: number
-const PARALLEL_STAGE_THRESHOLD = RenderConfig.ParallelStageEntityThreshold :: number
+const UNTEXTURED_STRIDE = RenderConfig.UntexturedBufferLayoutSize :: number
+const TEXTURED_STRIDE = RenderConfig.RenderBufferLayoutSize :: number
 const STAGED_CAP = math.max(
 	RenderConfig.MinRenderStagedCapacity,
 	DEFAULT_WIDTH * DEFAULT_HEIGHT * RenderConfig.WorkerBufferMultiplier // TEXTURED_STRIDE
 ) :: number
 const CLIP_SCRATCH_BYTES = (RenderConfig.MaxClipPolygonVertices * 24) :: number
-const SPRITE_STRIDE = QuadRendererHelper.SpriteStride :: number
+
+-- Buffers
 const EmptyBuf = buffer.create(0) :: buffer
 
+-- Tables --
 local RendererCallbackHelper = {}
 
--- Functions --
+-- Local Functions --
+local function ScatterShadowChunks(PrepState: any, ShadowChunkCount: number, Height: number, WorkerCount: number)
+	const ScatterReq = PrepState.ScatterReq
+	ScatterReq.ChunkCount, ScatterReq.ActiveHeight, ScatterReq.WorkerCount = ShadowChunkCount, Height, WorkerCount
+	WorkerPartitionHelper.ScatterDualChunksToWorkers(ScatterReq)
+end
 
-local function recordSpriteRowWork(RowWorkDiff: buffer, SpriteSlice: buffer, SpriteCount: number)
-	if SpriteCount <= 0 then return end
-	const MaxBytes = buffer.len(SpriteSlice) :: number
-	for i = 0, SpriteCount - 1 do
-		const Off = i * SPRITE_STRIDE :: number
-		if Off + SPRITE_STRIDE > MaxBytes then break end
-		WorkerPartitionHelper.RecordTriangleRowWork(
-			RowWorkDiff, buffer.readi16(SpriteSlice, Off + 4), buffer.readi16(SpriteSlice, Off + 6),
-			buffer.readi16(SpriteSlice, Off + 8), buffer.readi16(SpriteSlice, Off + 10), buffer.readu16(SpriteSlice, Off + 28)
+local function RunColdStartCullAndShadows(
+	PrepState: any, SceneStorage: EcsTypes.EcsStorageTable, SceneCount: number,
+	Cam: any, ClockTime: number, Height: number, WorkerCount: number
+): (number, number)
+	debug.profilebegin("Prep_Cull")
+	const _, PackedCount, RawVisibleCount = Culling.Execute(PrepState, SceneStorage, SceneCount)
+	debug.profileend()
+
+	local ShadowChunkCount = 0 :: number
+	if WorkerCount > 0 and PrepState.CullBvh ~= nil and RawVisibleCount > 0 then
+		debug.profilebegin("Prep_Shadows")
+		PrepState.StageOutput.UntexCount, PrepState.StageOutput.TexCount = 0, 0
+		Shadows.Stage(
+			PrepState.CullBvh, SceneStorage, RawVisibleCount,
+			Cam, PrepState.StageScratch, PrepState.StageOutput, ClockTime
 		)
-	end
-end
-
-local function mergeChunkAndOrganize(
-	Self: any, WorkerCount: number, ChunkIdx: number, UntexTris: buffer, UntexBounds: buffer, UntexCount: number,
-	TexTris: buffer, TexBounds: buffer, TexCount: number, ChunkRowDiff: buffer, StageElapsed: number,
-	MinRow: number?, MaxRow: number?, ClockTimeOverride: number?
-): boolean
-	if StageElapsed > Self.MaxStageCpuTime then Self.MaxStageCpuTime = StageElapsed end
-	if Self.WorkerStageCpuTimes ~= nil and ChunkIdx >= 1 and ChunkIdx <= Self.ExpectedStageChunks then
-		Self.WorkerStageCpuTimes[ChunkIdx] = StageElapsed
-	end
-	Self.ChunkUntexTris[ChunkIdx], Self.ChunkUntexBounds[ChunkIdx], Self.ChunkUntexCounts[ChunkIdx] = UntexTris, UntexBounds, UntexCount
-	Self.ChunkTexTris[ChunkIdx], Self.ChunkTexBounds[ChunkIdx], Self.ChunkTexCounts[ChunkIdx] = TexTris, TexBounds, TexCount
-	Self.LastStagedTriangleCount += UntexCount + TexCount
-
-	debug.profilebegin("Prep_MergeChunk")
-	const MergeStart = os.clock() :: number
-	const ActiveHeight = Self.ActiveFrameHeight :: number
-	const MasterDiff = Self.RowWorkDiff :: buffer
-	const StartRow = if MinRow ~= nil then math.max(0, MinRow) else 0 :: number
-	const EndRow = if MaxRow ~= nil then math.min(ActiveHeight, MaxRow) else ActiveHeight :: number
-	for Off = StartRow * 4, EndRow * 4, 4 do
-		buffer.writei32(MasterDiff, Off, buffer.readi32(MasterDiff, Off) + buffer.readi32(ChunkRowDiff, Off))
-	end
-	Self.LastGatherCpuTime += os.clock() - MergeStart
-	debug.profileend()
-
-	Self.StagedReceived += 1
-	if Self.StagedReceived < Self.ExpectedStageChunks then return false end
-	RenderingRep.UpdateStageBalance(Self)
-
-	const DispatchStart = os.clock() :: number
-	local TotalChunks, ShadowTris = Self.ExpectedStageChunks :: number, 0 :: number
-	if Self.PreStagedShadowDone then
-		Self.PreStagedShadowDone = false
-		ShadowTris = Self.PreStagedShadowCount :: number
-	else
-		const SceneStorage, RawVis = Self.ActiveSceneStorage :: EcsTypes.EcsStorageTable?, Self.RawVisibleCount :: number
-		if Self.CullBvh ~= nil and SceneStorage ~= nil and RawVis > 0 then
-			debug.profilebegin("Prep_Shadows")
-			Self.StageOutput.UntexCount, Self.StageOutput.TexCount = 0, 0
-			Shadows.Stage(Self.CullBvh, SceneStorage, RawVis, Self.CameraFrame, Self.StageScratch, Self.StageOutput, ClockTimeOverride)
-			ShadowTris = Self.StageOutput.UntexCount :: number
-			debug.profileend()
+		const ShadowTris = PrepState.StageOutput.UntexCount :: number
+		if ShadowTris > 0 then
+			PrepState.ChunkUntexTris[1], PrepState.ChunkUntexBounds[1], PrepState.ChunkUntexCounts[1] =
+				PrepState.StageOutput.UntexTris, PrepState.StageOutput.UntexBounds, ShadowTris
+			PrepState.ChunkTexTris[1], PrepState.ChunkTexBounds[1], PrepState.ChunkTexCounts[1] =
+				PrepState.StageOutput.TexTris, PrepState.StageOutput.TexBounds, 0
+			ShadowChunkCount = 1
 		end
+		debug.profileend()
 	end
-	if ShadowTris > 0 then
-		TotalChunks += 1
-		Self.ChunkUntexTris[TotalChunks], Self.ChunkUntexBounds[TotalChunks], Self.ChunkUntexCounts[TotalChunks] =
-			Self.StageOutput.UntexTris, Self.StageOutput.UntexBounds, ShadowTris
-		Self.ChunkTexTris[TotalChunks], Self.ChunkTexBounds[TotalChunks], Self.ChunkTexCounts[TotalChunks] =
-			Self.StageOutput.TexTris, Self.StageOutput.TexBounds, 0
-		Self.LastStagedTriangleCount += ShadowTris
+	if ShadowChunkCount > 0 then
+		ScatterShadowChunks(PrepState, ShadowChunkCount, Height, WorkerCount)
 	end
-
-	debug.profilebegin("Prep_Organize")
-	RenderingRep.OrganizeForParallelism(Self, TotalChunks, ActiveHeight, WorkerCount)
-	debug.profileend()
-	Self.LastGatherCpuTime += os.clock() - DispatchStart
-	return true
+	return PackedCount, ShadowChunkCount
 end
+
+-- Functions --
+-- ============================================================================
+-- 1. PREP WORKER STATE & SCENE SYNC
+-- ============================================================================
 
 --[=[
 	Creates isolated pure-buffer state for the parallel `RenderPrepWorker` Actor.
+	@param AllowParallelOverlap boolean? -- Enables `task.synchronize` inside `RenderPrepWorker`.
+	@return { [string]: any } -- Preallocated prep-worker state.
 ]=]
-function RendererCallbackHelper.CreatePrepState(): { [string]: any }
+function RendererCallbackHelper.CreatePrepState(AllowParallelOverlap: boolean?): { [string]: any }
 	const MaxChunks = ACTOR_COUNT + 1 :: number
 	const RowWorkDiff, RowToWorker = buffer.create((DEFAULT_HEIGHT + 1) * 4), buffer.create(DEFAULT_HEIGHT)
-	const HistRowWorkDiff = buffer.create((DEFAULT_HEIGHT + 1) * 4)
-	const BandMetaBuf = buffer.create(4 + RenderConfig.MaxWorkerSlots * 4 + DEFAULT_HEIGHT)
 	const ChunkUntexTris, ChunkUntexBounds, ChunkUntexCounts = {} :: { buffer }, {} :: { buffer }, table.create(MaxChunks, 0) :: { number }
 	const ChunkTexTris, ChunkTexBounds, ChunkTexCounts = {} :: { buffer }, {} :: { buffer }, table.create(MaxChunks, 0) :: { number }
 	const WorkerUntexSlices, WorkerTexSlices = {} :: { buffer }, {} :: { buffer }
 	const WorkerUntexBytes, WorkerTexBytes = table.create(ACTOR_COUNT, 0) :: { number }, table.create(ACTOR_COUNT, 0) :: { number }
 	return {
+		AllowParallelOverlap = (AllowParallelOverlap == true),
+		UsedWorkerPrepChunks = false,
+		WorkerMerge = WorkerPrepHelper.CreateMergeState(ACTOR_COUNT),
 		SceneStorage = nil, SceneCount = 0, SceneEpoch = -1, CurrentFrame = 0, LastWidth = 0, LastHeight = 0,
-		ActiveFrameWidth = DEFAULT_WIDTH, ActiveFrameHeight = DEFAULT_HEIGHT, PrevDirtyMinY = 0, PrevDirtyMaxY = DEFAULT_HEIGHT - 1,
-		StagedReceived = 0, ExpectedStageChunks = 0, LastGatherCpuTime = 0, MaxStageCpuTime = 0, LastStagedTriangleCount = 0,
-		RawVisibleCount = 0, ActiveSceneStorage = nil, ActiveClockTime = 12, PreStagedShadowDone = false,
-		PreStagedShadowCount = 0, ActiveSpriteSlice = EmptyBuf, ActiveSpriteCount = 0,
-		HistRowWorkDiff = HistRowWorkDiff, BandMetaBuf = BandMetaBuf,
-		HistFrameId = 0, HistReceived = 0, HistExpected = 0, HistMaxStage = 0, HistTris = 0,
+		ActiveFrameWidth = DEFAULT_WIDTH, ActiveFrameHeight = DEFAULT_HEIGHT, ActiveClockTime = 12,
 		CullBvh = nil, CameraFrame = {}, UseIndexedStage = false, SortedIds = nil, SubScratch = nil,
 		BandStarts = table.create(ACTOR_COUNT, 0), BandEnds = table.create(ACTOR_COUNT, 0),
 		WorkerBandWeights = table.create(ACTOR_COUNT, 1 / ACTOR_COUNT),
-		WorkerStageWeights = table.create(ACTOR_COUNT, 1 / ACTOR_COUNT), WorkerStageCpuTimes = table.create(ACTOR_COUNT, 0),
 		ChunkUntexTris = ChunkUntexTris, ChunkUntexBounds = ChunkUntexBounds, ChunkUntexCounts = ChunkUntexCounts,
 		ChunkTexTris = ChunkTexTris, ChunkTexBounds = ChunkTexBounds, ChunkTexCounts = ChunkTexCounts,
 		WorkerUntexSlices = WorkerUntexSlices, WorkerUntexBytes = WorkerUntexBytes,
 		WorkerTexSlices = WorkerTexSlices, WorkerTexBytes = WorkerTexBytes,
 		RowWorkDiff = RowWorkDiff, CumulativeWork = buffer.create(DEFAULT_HEIGHT * 4), RowToWorker = RowToWorker,
+		RasterInfo = RasterInfoBuffer.Create(DEFAULT_HEIGHT),
 		ScatterReq = {
 			ChunkUntexTris = ChunkUntexTris, ChunkUntexBounds = ChunkUntexBounds, ChunkUntexCounts = ChunkUntexCounts,
 			ChunkTexTris = ChunkTexTris, ChunkTexBounds = ChunkTexBounds, ChunkTexCounts = ChunkTexCounts,
@@ -163,6 +143,16 @@ end
 
 --[=[
 	Updates the `RenderPrepWorker` scene buffers in place while preserving table identity per `Epoch`.
+	@param PrepState any -- Prep worker state table.
+	@param Pos buffer -- Position component buffer.
+	@param Size buffer -- Size component buffer.
+	@param Dir buffer -- Direction component buffer.
+	@param Vis buffer -- Visual component buffer.
+	@param Prop buffer -- Settings component buffer.
+	@param Ver buffer? -- Optional entity version buffer.
+	@param Count number -- Active scene entity count.
+	@param Rev number? -- Optional storage mutation revision.
+	@param Epoch number -- Monotonic storage identity epoch.
 ]=]
 function RendererCallbackHelper.ApplyPrepScene(
 	PrepState: any, Pos: buffer, Size: buffer, Dir: buffer, Vis: buffer, Prop: buffer,
@@ -172,224 +162,198 @@ function RendererCallbackHelper.ApplyPrepScene(
 	if Storage == nil or Epoch ~= PrepState.SceneEpoch then
 		Storage = { Position = Pos, Size = Size, Direction = Dir, Visual = Vis, Settings = Prop, Orientation = EmptyBuf }
 		PrepState.SceneStorage, PrepState.SceneEpoch = Storage, Epoch
+		WorkerPrepHelper.ClearMergeState(PrepState.WorkerMerge)
 	else
 		Storage.Position, Storage.Size, Storage.Direction, Storage.Visual, Storage.Settings = Pos, Size, Dir, Vis, Prop
+		if Count <= 0 then
+			WorkerPrepHelper.ClearMergeState(PrepState.WorkerMerge)
+		end
 	end
 	Storage.VersionBuffer, Storage.MutationRevision, PrepState.SceneCount = Ver, Rev, Count
 end
 
+-- ============================================================================
+-- 2. ALL-ACTOR MERGED PREP & ORGANIZE DISPATCH
+-- ============================================================================
+
 --[=[
-	Executes parallel BVH culling, front-to-back sort, staging dispatch, and shadow overlap inside `RenderPrepWorker`.
+	Partitions Y-bands from `RasterInfoBuffer`, merges last frame's sharded `Worker_PrepCull`
+	and `Worker_PrepShadows` chunks returned by all `RenderWorker` Actors, scatters shadow chunks,
+	runs `Prep_OrganizeItems`, and dispatches `WorkerActors` immediately. Falls back to cold-start
+	culling/shadows only on frame 1 or after storage epoch resets.
+	@param PrepState any -- Prep worker state table.
+	@param WorkerActors { Actor } -- Parallel worker Actor list.
+	@param FrameId number -- Monotonic frame identifier.
+	@param CamBuf buffer -- Packed camera & band-weight buffer.
+	@param SpriteSlice buffer -- Staged billboard sprite slice.
+	@param SpriteCount number -- Number of staged sprites.
+	@param ResetDirty boolean? -- Resets historical raster info and worker merge cache on timeout recovery.
 ]=]
 function RendererCallbackHelper.RunPrepFrame(
-	PrepState: any, WorkerActors: { Actor }, StageReturnEvent: BindableEvent, FrameId: number, CamBuf: buffer,
+	PrepState: any, WorkerActors: { Actor }, FrameId: number, CamBuf: buffer,
 	SpriteSlice: buffer, SpriteCount: number, ResetDirty: boolean?
 )
 	const PrepStart, WorkerCount = os.clock() :: number, #WorkerActors :: number
+	const AllowParallel = (PrepState.AllowParallelOverlap == true) :: boolean
 	const Cam = PrepState.CameraFrame
 	const ClockTime = RenderMath.UnpackCameraFrame(CamBuf, Cam, PrepState.WorkerBandWeights, WorkerCount) :: number
 	const Width, Height = Cam.Width :: number, Cam.Height :: number
 	PrepState.CurrentFrame, PrepState.ActiveClockTime = FrameId, ClockTime
 	PrepState.ActiveFrameWidth, PrepState.ActiveFrameHeight = Width, Height
-	PrepState.StagedReceived, PrepState.ExpectedStageChunks = 0, 0
-	PrepState.LastGatherCpuTime, PrepState.MaxStageCpuTime, PrepState.LastStagedTriangleCount = 0, 0, 0
-	PrepState.PreStagedShadowDone, PrepState.PreStagedShadowCount = false, 0
-	PrepState.ActiveSpriteSlice, PrepState.ActiveSpriteCount = SpriteSlice, SpriteCount
-	const ResChanged = (ResetDirty or Width ~= PrepState.LastWidth or Height ~= PrepState.LastHeight) :: boolean
-	if ResChanged then
+
+	if ResetDirty or Width ~= PrepState.LastWidth or Height ~= PrepState.LastHeight then
 		PrepState.LastWidth, PrepState.LastHeight = Width, Height
-		PrepState.PrevDirtyMinY, PrepState.PrevDirtyMaxY = 0, Height - 1
-	end
-
-	const SceneStorage, SceneCount = PrepState.SceneStorage :: EcsTypes.EcsStorageTable?, PrepState.SceneCount :: number
-	local StageStorage, PackedCount, RawVisibleCount = SceneStorage, 0, 0
-	if SceneStorage ~= nil and SceneCount > 0 then
-		debug.profilebegin("Prep_Cull")
-		StageStorage, PackedCount, RawVisibleCount = Culling.Execute(PrepState, SceneStorage, SceneCount)
-		debug.profileend()
-	end
-
-	if PackedCount <= 0 and SpriteCount <= 0 then
-		buffer.fill(PrepState.RowWorkDiff, 0, 0, (Height + 1) * 4)
-		RenderingRep.OrganizeForParallelism(PrepState, 0, Height, WorkerCount)
-		const GatherElapsed = os.clock() - PrepStart :: number
-		task.synchronize()
-		RenderWorkerGateway.DispatchTileBands(
-			WorkerActors, PrepState.WorkerUntexSlices, PrepState.WorkerUntexBytes, PrepState.WorkerTexSlices, PrepState.WorkerTexBytes,
-			PrepState.BandStarts, PrepState.BandEnds, FrameId, Width, Height, SpriteSlice, 0
-		)
-		StageReturnEvent:Fire(-1, FrameId, EmptyBuf, EmptyBuf, 0, EmptyBuf, EmptyBuf, 0, EmptyBuf, 0, GatherElapsed, 0)
-		return
-	end
-
-	if PackedCount <= PARALLEL_STAGE_THRESHOLD then
-		PrepState.StageOutput.RowWorkDiff = PrepState.RowWorkDiff
-		buffer.fill(PrepState.RowWorkDiff, 0, 0, (Height + 1) * 4)
-		recordSpriteRowWork(PrepState.RowWorkDiff, SpriteSlice, SpriteCount)
-		debug.profilebegin("Prep_StageLocal")
-		const UntexCount: number, TexCount: number =
-			Geometry.Stage(PrepState, StageStorage :: EcsTypes.EcsStorageTable, SceneStorage :: EcsTypes.EcsStorageTable, PackedCount, RawVisibleCount, ClockTime)
-		debug.profileend()
-		PrepState.ChunkUntexTris[1], PrepState.ChunkUntexBounds[1], PrepState.ChunkUntexCounts[1] = PrepState.StageOutput.UntexTris, PrepState.StageOutput.UntexBounds, UntexCount
-		PrepState.ChunkTexTris[1], PrepState.ChunkTexBounds[1], PrepState.ChunkTexCounts[1] = PrepState.StageOutput.TexTris, PrepState.StageOutput.TexBounds, TexCount
-		debug.profilebegin("Prep_Organize")
-		RenderingRep.OrganizeForParallelism(PrepState, 1, Height, WorkerCount)
-		debug.profileend()
-		const GatherElapsed = math.max(0, (os.clock() - PrepStart) - PrepState.MaxStageCpuTime) :: number
-		task.synchronize()
-		RenderWorkerGateway.DispatchTileBands(
-			WorkerActors, PrepState.WorkerUntexSlices, PrepState.WorkerUntexBytes, PrepState.WorkerTexSlices, PrepState.WorkerTexBytes,
-			PrepState.BandStarts, PrepState.BandEnds, FrameId, Width, Height, SpriteSlice, SpriteCount
-		)
-		StageReturnEvent:Fire(-1, FrameId, EmptyBuf, EmptyBuf, UntexCount + TexCount, EmptyBuf, EmptyBuf, 0, EmptyBuf, PrepState.MaxStageCpuTime, GatherElapsed, 0)
-		return
-	end
-
-	debug.profilebegin("Prep_HistPartition")
-	const HistDiff = PrepState.HistRowWorkDiff :: buffer
-	if ResChanged then
-		buffer.fill(HistDiff, 0, 0, (Height + 1) * 4)
-	end
-	WorkerPartitionHelper.PartitionWorkerBands(
-		HistDiff, PrepState.CumulativeWork, PrepState.RowToWorker, Height, WorkerCount,
-		PrepState.BandStarts, PrepState.BandEnds, PrepState.WorkerBandWeights, nil, nil, true
-	)
-	PrepState.PrevDirtyMinY, PrepState.PrevDirtyMaxY = 0, Height - 1
-	const BandMetaBuf = PrepState.BandMetaBuf :: buffer
-	buffer.writeu16(BandMetaBuf, 0, WorkerCount)
-	buffer.writeu16(BandMetaBuf, 2, Height)
-	for w = 1, WorkerCount do
-		const Off = 4 + (w - 1) * 4 :: number
-		buffer.writei16(BandMetaBuf, Off, PrepState.BandStarts[w])
-		buffer.writei16(BandMetaBuf, Off + 2, PrepState.BandEnds[w])
-	end
-	buffer.copy(BandMetaBuf, 4 + WorkerCount * 4, PrepState.RowToWorker, 0, Height)
-	recordSpriteRowWork(HistDiff, SpriteSlice, SpriteCount)
-	debug.profileend()
-
-	local ShadowTris = 0 :: number
-	if WorkerCount > 0 and PrepState.CullBvh ~= nil and RawVisibleCount > 0 then
-		debug.profilebegin("Prep_Shadows")
-		PrepState.StageOutput.RowWorkDiff = HistDiff
-		PrepState.StageOutput.UntexCount, PrepState.StageOutput.TexCount = 0, 0
-		Shadows.Stage(
-			PrepState.CullBvh, SceneStorage :: EcsTypes.EcsStorageTable, RawVisibleCount,
-			Cam, PrepState.StageScratch, PrepState.StageOutput, ClockTime
-		)
-		ShadowTris = PrepState.StageOutput.UntexCount :: number
-		if ShadowTris > 0 then
-			PrepState.ChunkUntexTris[1], PrepState.ChunkUntexBounds[1], PrepState.ChunkUntexCounts[1] =
-				PrepState.StageOutput.UntexTris, PrepState.StageOutput.UntexBounds, ShadowTris
-			PrepState.ChunkTexTris[1], PrepState.ChunkTexBounds[1], PrepState.ChunkTexCounts[1] =
-				PrepState.StageOutput.TexTris, PrepState.StageOutput.TexBounds, 0
-			const ScatterReq = PrepState.ScatterReq
-			ScatterReq.ChunkCount, ScatterReq.ActiveHeight, ScatterReq.WorkerCount = 1, Height, WorkerCount
-			WorkerPartitionHelper.ScatterDualChunksToWorkers(ScatterReq)
+		RasterInfoBuffer.Reset(PrepState.RasterInfo, Height)
+		if ResetDirty then
+			WorkerPrepHelper.ClearMergeState(PrepState.WorkerMerge)
 		end
-		debug.profileend()
 	end
 
-	debug.profilebegin("Prep_PackStageChunks")
-	const Dispatched = RenderWorkerGateway.PackStageChunks(
-		WorkerCount, StageStorage :: EcsTypes.EcsStorageTable, PackedCount,
-		if PrepState.UseIndexedStage then PrepState.SortedIds else nil,
-		if PrepState.UseIndexedStage then PrepState.SubScratch else nil, PrepState.WorkerStageWeights
-	) :: number
-	debug.profileend()
-
-	PrepState.HistFrameId, PrepState.HistReceived, PrepState.HistExpected = FrameId, 0, Dispatched
-	PrepState.HistMaxStage, PrepState.HistTris = 0, ShadowTris
-	PrepState.LastGatherCpuTime = os.clock() - PrepStart
-	task.synchronize()
-	debug.profilebegin("Prep_SendStageChunks")
-	RenderWorkerGateway.SendMeshStageChunks(
-		WorkerActors, Dispatched, CamBuf, BandMetaBuf,
-		if ShadowTris > 0 then PrepState.WorkerUntexSlices else nil,
-		if ShadowTris > 0 then PrepState.WorkerUntexBytes else nil,
-		PrepState.BandStarts, PrepState.BandEnds, SpriteSlice, SpriteCount, FrameId
+	debug.profilebegin("Prep_PartitionFromInfo")
+	WorkerItemOrganizer.PartitionBandsFromInfo(
+		PrepState.RasterInfo, PrepState.CumulativeWork, PrepState.RowToWorker, PrepState.RowWorkDiff,
+		Height, WorkerCount, PrepState.BandStarts, PrepState.BandEnds, PrepState.WorkerBandWeights
 	)
 	debug.profileend()
-end
 
---[=[
-	Accumulates historical per-row work diffs from workers off the critical path for the next frame's band splits.
-]=]
-function RendererCallbackHelper.RunPrepHistDiff(
-	PrepState: any, StageReturnEvent: BindableEvent, FrameId: number,
-	ChunkRowDiff: buffer, MinRow: number, MaxRow: number, StageElapsed: number, TriCount: number
-)
-	if FrameId ~= PrepState.HistFrameId then return end
-	debug.profilebegin("Prep_HistDiff")
-	if StageElapsed > PrepState.HistMaxStage then PrepState.HistMaxStage = StageElapsed end
-	PrepState.HistTris += TriCount
-	const ActiveHeight = PrepState.ActiveFrameHeight :: number
-	const HistDiff = PrepState.HistRowWorkDiff :: buffer
-	const StartRow, EndRow = math.max(0, MinRow), math.min(ActiveHeight, MaxRow)
-	for Off = StartRow * 4, EndRow * 4, 4 do
-		buffer.writei32(HistDiff, Off, buffer.readi32(HistDiff, Off) + buffer.readi32(ChunkRowDiff, Off))
-	end
-	PrepState.HistReceived += 1
-	debug.profileend()
-	if PrepState.HistReceived < PrepState.HistExpected then return end
-	task.synchronize()
-	StageReturnEvent:Fire(
-		-1, FrameId, EmptyBuf, EmptyBuf, PrepState.HistTris, EmptyBuf, EmptyBuf, 0, EmptyBuf,
-		PrepState.HistMaxStage, PrepState.LastGatherCpuTime, 0
-	)
-end
-
---[=[
-	Merges parallel stage chunks, organizes worker bands in parallel, and dispatches rasterization from `RenderPrepWorker`.
-]=]
-function RendererCallbackHelper.RunPrepStageReturn(
-	PrepState: any, WorkerActors: { Actor }, StageReturnEvent: BindableEvent, ChunkIdx: number, FrameId: number,
-	UntexTris: buffer, UntexBounds: buffer, UntexCount: number, TexTris: buffer, TexBounds: buffer, TexCount: number,
-	ChunkRowDiff: buffer, StageElapsed: number, MinRow: number?, MaxRow: number?
-)
-	if FrameId ~= PrepState.CurrentFrame then return end
-	if not mergeChunkAndOrganize(
-		PrepState, #WorkerActors, ChunkIdx, UntexTris, UntexBounds, UntexCount,
-		TexTris, TexBounds, TexCount, ChunkRowDiff, StageElapsed, MinRow, MaxRow, PrepState.ActiveClockTime
-	) then return end
-	task.synchronize()
-	RenderWorkerGateway.DispatchTileBands(
-		WorkerActors, PrepState.WorkerUntexSlices, PrepState.WorkerUntexBytes, PrepState.WorkerTexSlices, PrepState.WorkerTexBytes,
-		PrepState.BandStarts, PrepState.BandEnds, FrameId,
-		PrepState.ActiveFrameWidth, PrepState.ActiveFrameHeight, PrepState.ActiveSpriteSlice, PrepState.ActiveSpriteCount
-	)
-	StageReturnEvent:Fire(-1, FrameId, EmptyBuf, EmptyBuf, PrepState.LastStagedTriangleCount, EmptyBuf, EmptyBuf, 0, EmptyBuf, PrepState.MaxStageCpuTime, PrepState.LastGatherCpuTime, 0)
-end
-
---[=[
-	Receives staged triangle chunks (or prep stats when `ChunkIdx == -1`) on the main thread.
-]=]
-function RendererCallbackHelper.OnStageChunkReturned(
-	Self: any, ChunkIdx: number, FrameId: number, UntexTris: buffer, UntexBounds: buffer, UntexCount: number,
-	TexTris: buffer, TexBounds: buffer, TexCount: number, ChunkRowDiff: buffer, StageElapsed: number, MinRow: number?, MaxRow: number?
-)
-	if FrameId ~= Self.CurrentFrame then return end
-	if ChunkIdx == -1 then
-		Self.MaxStageCpuTime, Self.LastGatherCpuTime, Self.LastStagedTriangleCount = StageElapsed, MinRow or 0, UntexCount
+	const SceneStorage, SceneCount, CaptureEpoch =
+		PrepState.SceneStorage :: EcsTypes.EcsStorageTable?, PrepState.SceneCount :: number, PrepState.SceneEpoch :: number
+	if SceneStorage == nil or SceneCount <= 0 then
+		PrepState.UsedWorkerPrepChunks = false
+		WorkerPrepHelper.ClearMergeState(PrepState.WorkerMerge)
+		RasterInfoBuffer.Reset(PrepState.RasterInfo, Height)
+		RenderWorkerGateway.OrganizeItems(WorkerCount, SceneStorage :: EcsTypes.EcsStorageTable, 0, nil, nil, Cam, PrepState.RowToWorker, Height)
+		const GatherElapsed = os.clock() - PrepStart :: number
+		if AllowParallel then task.synchronize() end
+		RenderWorkerGateway.SendOrganizedBands(WorkerActors, CamBuf, nil, nil, PrepState.BandStarts, PrepState.BandEnds, Width, Height, SpriteSlice, SpriteCount, FrameId, GatherElapsed)
 		return
 	end
-	if mergeChunkAndOrganize(
-		Self, #Self.WorkerActors, ChunkIdx, UntexTris, UntexBounds, UntexCount,
-		TexTris, TexBounds, TexCount, ChunkRowDiff, StageElapsed, MinRow, MaxRow, nil
-	) then
-		RenderWorkerGateway.DispatchTileBands(
-			Self.WorkerActors, Self.WorkerUntexSlices, Self.WorkerUntexBytes, Self.WorkerTexSlices, Self.WorkerTexBytes,
-			Self.BandStarts, Self.BandEnds, FrameId, Self.ActiveFrameWidth, Self.ActiveFrameHeight, Self.ActiveSpriteSlice, Self.ActiveSpriteCount
-		)
+
+	debug.profilebegin("Prep_MergeWorkerChunks")
+	const HasWorkerData, MergedIds, MergedCount, MergedSub, MergedShadowChunks = WorkerPrepHelper.MergeChunks(
+		PrepState.WorkerMerge, CaptureEpoch, Width, Height,
+		PrepState.ChunkUntexTris, PrepState.ChunkUntexBounds, PrepState.ChunkUntexCounts,
+		PrepState.ChunkTexTris, PrepState.ChunkTexBounds, PrepState.ChunkTexCounts
+	)
+	debug.profileend()
+
+	local PackedCount, ShadowChunkCount = MergedCount, MergedShadowChunks
+	local ActiveIds: buffer?, ActiveSub: any? = MergedIds, MergedSub
+	if HasWorkerData and not ResetDirty then
+		PrepState.UsedWorkerPrepChunks = true
+		if ShadowChunkCount > 0 and WorkerCount > 0 then ScatterShadowChunks(PrepState, ShadowChunkCount, Height, WorkerCount) end
+	else
+		PrepState.UsedWorkerPrepChunks = false
+		PackedCount, ShadowChunkCount = RunColdStartCullAndShadows(PrepState, SceneStorage, SceneCount, Cam, ClockTime, Height, WorkerCount)
+		ActiveIds = if PrepState.UseIndexedStage then PrepState.SortedIds else nil
+		ActiveSub = if PrepState.UseIndexedStage then PrepState.SubScratch else nil
 	end
+
+	if PackedCount > 0 then
+		debug.profilebegin("Prep_OrganizeItems")
+		RenderWorkerGateway.OrganizeItems(WorkerCount, SceneStorage, PackedCount, ActiveIds, ActiveSub, Cam, PrepState.RowToWorker, Height)
+		debug.profileend()
+	else
+		if SpriteCount <= 0 and ShadowChunkCount <= 0 then RasterInfoBuffer.Reset(PrepState.RasterInfo, Height) end
+		RenderWorkerGateway.OrganizeItems(WorkerCount, SceneStorage, 0, nil, nil, Cam, PrepState.RowToWorker, Height)
+	end
+
+	const GatherElapsed = os.clock() - PrepStart :: number
+	if AllowParallel then task.synchronize() end
+	debug.profilebegin("Prep_SendOrganizedBands")
+	RenderWorkerGateway.SendOrganizedBands(
+		WorkerActors, CamBuf,
+		if ShadowChunkCount > 0 then PrepState.WorkerUntexSlices else nil,
+		if ShadowChunkCount > 0 then PrepState.WorkerUntexBytes else nil,
+		PrepState.BandStarts, PrepState.BandEnds, Width, Height, SpriteSlice, SpriteCount, FrameId, GatherElapsed
+	)
+	debug.profileend()
 end
 
 --[=[
-	Receives completed rasterized Y-bands from parallel `Actor` workers and finalizes the frame.
+	Stores a completed worker Actor's raster info slice and its sharded `Worker_PrepCull`
+	and `Worker_PrepShadows` output for the next frame's `Prep_OrganizeItems`.
+	@param PrepState any -- Prep worker state table.
+	@param FrameId number -- Frame identifier that produced this chunk.
+	@param WorkerIdx number -- 1-based worker Actor index.
+	@param BandStartY number -- Inclusive band start scanline.
+	@param BandEndY number -- Inclusive band end scanline.
+	@param BandInfoSlice buffer? -- Optional per-row raster cost slice.
+	@param Ids buffer -- Compact sorted `u32` entity key slice.
+	@param Depths buffer -- Compact sorted `f32` front-depth slice.
+	@param CullCount number -- Number of entries in `Ids`.
+	@param SubPos buffer -- Compact virtual sub-cell positions slice.
+	@param SubSize buffer -- Compact virtual sub-cell sizes slice.
+	@param SubParents buffer -- Compact virtual sub-cell parent indices slice.
+	@param SubCount number -- Number of virtual sub-cells in this chunk.
+	@param ShadowTris buffer -- Compact untextured shadow triangles slice.
+	@param ShadowBounds buffer -- Compact shadow scanline bounds slice.
+	@param ShadowCount number -- Number of shadow triangles in this chunk.
+	@param Width number -- Frame width at which shadows were projected.
+	@param Height number -- Frame height at which shadows were projected.
+	@param Epoch number -- Storage identity epoch for this chunk.
+]=]
+function RendererCallbackHelper.RunPrepWorkerChunk(
+	PrepState: any, FrameId: number, WorkerIdx: number, BandStartY: number, BandEndY: number, BandInfoSlice: buffer?,
+	Ids: buffer, Depths: buffer, CullCount: number,
+	SubPos: buffer, SubSize: buffer, SubParents: buffer, SubCount: number,
+	ShadowTris: buffer, ShadowBounds: buffer, ShadowCount: number,
+	Width: number, Height: number, Epoch: number
+)
+	if BandInfoSlice ~= nil and BandStartY <= BandEndY then
+		RasterInfoBuffer.ApplyBandSlice(PrepState.RasterInfo, BandStartY, BandEndY, BandInfoSlice, FrameId)
+	end
+	WorkerPrepHelper.StoreWorkerChunk(
+		PrepState.WorkerMerge, FrameId, WorkerIdx, Ids, Depths, CullCount,
+		SubPos, SubSize, SubParents, SubCount, ShadowTris, ShadowBounds, ShadowCount, Width, Height, Epoch
+	)
+end
+
+--[=[
+	Stores a completed worker band's raster info slice into `PrepState.RasterInfo` for the next frame.
+	@param PrepState any -- Prep worker state table.
+	@param FrameId number -- Monotonic frame identifier.
+	@param BandStartY number -- Inclusive band start scanline.
+	@param BandEndY number -- Inclusive band end scanline.
+	@param BandInfoSlice buffer -- Completed worker `u32` per-row cost slice.
+]=]
+function RendererCallbackHelper.RunPrepRasterInfo(
+	PrepState: any, FrameId: number, BandStartY: number, BandEndY: number, BandInfoSlice: buffer
+)
+	RasterInfoBuffer.ApplyBandSlice(PrepState.RasterInfo, BandStartY, BandEndY, BandInfoSlice, FrameId)
+end
+
+-- ============================================================================
+-- 3. MAIN-THREAD BAND COMPLETION
+-- ============================================================================
+
+--[=[
+	Receives completed rasterized Y-bands from parallel `Actor` workers, updates
+	`Self.RasterInfo`, adapts worker band weights, and finalizes the frame.
+	@param Self any -- Renderer instance state.
+	@param FrameId number -- Monotonic frame identifier.
+	@param WorkerCpuTime number -- Worker rasterization CPU seconds.
+	@param UploadCpuTime number -- `EditableImage` upload CPU seconds.
+	@param WorkerIdx number -- 1-based worker index.
+	@param BandStartY number? -- Optional inclusive band start scanline.
+	@param BandEndY number? -- Optional inclusive band end scanline.
+	@param BandInfoSlice buffer? -- Optional per-row raster info slice.
+	@param StageElapsed number? -- Optional worker stage CPU seconds.
+	@param TriCount number? -- Optional worker staged triangle count.
+	@param GatherElapsed number? -- Optional pre-parallel cull + organize CPU seconds.
 ]=]
 function RendererCallbackHelper.OnBandReturned(
-	Self: any, FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, WorkerIdx: number
+	Self: any, FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, WorkerIdx: number,
+	BandStartY: number?, BandEndY: number?, BandInfoSlice: buffer?,
+	StageElapsed: number?, TriCount: number?, GatherElapsed: number?
 )
 	if FrameId ~= Self.CurrentFrame then return end
+	if Self.RasterInfo ~= nil and BandStartY ~= nil and BandEndY ~= nil and BandInfoSlice ~= nil then
+		RasterInfoBuffer.ApplyBandSlice(Self.RasterInfo, BandStartY, BandEndY, BandInfoSlice, FrameId)
+	end
+	if StageElapsed ~= nil and StageElapsed > Self.MaxStageCpuTime then Self.MaxStageCpuTime = StageElapsed end
+	if TriCount ~= nil and TriCount > 0 then Self.LastStagedTriangleCount += TriCount end
+	if GatherElapsed ~= nil and GatherElapsed > Self.LastGatherCpuTime then Self.LastGatherCpuTime = GatherElapsed end
 	if WorkerCpuTime > Self.MaxWorkerCpuTime then Self.MaxWorkerCpuTime = WorkerCpuTime end
 	if WorkerIdx >= 1 and WorkerIdx <= Self.ExpectedWorkers then Self.WorkerRasterCpuTimes[WorkerIdx] = WorkerCpuTime end
 	Self.UploadCpuTime += UploadCpuTime
@@ -402,7 +366,9 @@ function RendererCallbackHelper.OnBandReturned(
 	BufferHelper.SyncImageLabelRect(Self)
 	Self.Received, Self.FrameInFlight = 0, false
 	if Self.OnControllerFeedback then
-		Self.OnControllerFeedback(Self.LastGatherCpuTime + Self.MaxStageCpuTime + Self.MaxWorkerCpuTime + Self.UploadCpuTime)
+		Self.OnControllerFeedback(
+			Self.LastGatherCpuTime + Self.MaxStageCpuTime + Self.MaxWorkerCpuTime + Self.UploadCpuTime
+		)
 	end
 end
 

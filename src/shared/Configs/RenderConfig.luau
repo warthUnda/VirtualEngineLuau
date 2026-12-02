@@ -9,12 +9,13 @@
 	parallel billboard sprite rendering.
 ]=]
 
+-- Tables --
 local RenderConfig = {}
 
 --[=[ Base internal render target width ceiling in pixels. ]=]
-RenderConfig.RenderWidth = 320 :: number
+RenderConfig.RenderWidth = 960 :: number
 --[=[ Base internal render target height ceiling in pixels. ]=]
-RenderConfig.RenderHeight = 240 :: number
+RenderConfig.RenderHeight = 720 :: number
 
 --[=[ Name of the PlayerGui ScreenGui hosting the viewport. ]=]
 RenderConfig.RendererScreenGuiName = "RendererScreenGui" :: string
@@ -22,16 +23,18 @@ RenderConfig.RendererScreenGuiName = "RendererScreenGui" :: string
 RenderConfig.RendererImageLabelName = "ViewportLabel" :: string
 
 --[=[ Minimum pixel delta required before upscaling internal resolution. ]=]
-RenderConfig.UpscaleHysteresisPixels = 8 :: number
+RenderConfig.UpscaleHysteresisPixels = 4 :: number
 --[=[ Watchdog timeout (seconds) before resetting an in-flight worker frame. ]=]
 RenderConfig.FrameInFlightTimeout = 0.25 :: number
+--[=[ Target maximum render cadence in frames per second (`0` disables rate limiting so every frame renders). ]=]
+RenderConfig.RenderTargetFPS = 0 :: number
 
 --[=[ Number of parallel Actor workers spawned on the client. ]=]
 RenderConfig.ActorCount = 6 :: number
 --[=[ Maximum supported worker slot count for static array pools. ]=]
 RenderConfig.MaxWorkerSlots = 16 :: number
 --[=[ Multiplier sizing staged triangle buffers relative to total pixels. ]=]
-RenderConfig.WorkerBufferMultiplier = 4 :: number
+RenderConfig.WorkerBufferMultiplier = 2 :: number
 
 --[=[ Byte stride of a staged textured triangle record. ]=]
 RenderConfig.RenderBufferLayoutSize = 64 :: number
@@ -45,12 +48,12 @@ RenderConfig.MinWorkerStagedTriangles = 1024 :: number
 --[=[ Maximum vertices produced by Sutherland-Hodgman 6-plane guard-band clipping. ]=]
 RenderConfig.MaxClipPolygonVertices = 12 :: number
 --[=[ Minimum vertex scratch capacity across procedural shape meshes. ]=]
-RenderConfig.MaxShapeVertices = 64 :: number
+RenderConfig.MaxShapeVertices = 128 :: number
 
 --[=[ Tile edge dimension in pixels for L1-resident tile rasterization. ]=]
 RenderConfig.RasterTileSize = 32 :: number
 --[=[ Maximum linked-list bin entries per worker band pass. ]=]
-RenderConfig.MaxTileBinEntries = 262144 :: number
+RenderConfig.MaxTileBinEntries = 524288 :: number
 --[=[ Perspective-correct UV subdivision span length (pixels) on gentle slopes. ]=]
 RenderConfig.SpanFarSubdivisionPixels = 32 :: number
 --[=[ Perspective-correct UV subdivision span length (pixels) on steep slopes. ]=]
@@ -85,7 +88,7 @@ RenderConfig.MaxTextureTileRepeat = 8 :: number
 --[=[ Maximum 8-bit texture registry identifier (1..255). ]=]
 RenderConfig.MaxTextureRegistryId = 255 :: number
 --[=[ Number of Clock-LRU pre-shaded texture slots per VM. ]=]
-RenderConfig.ShadedTextureCacheSlots = 16 :: number
+RenderConfig.ShadedTextureCacheSlots = 32 :: number
 --[=[ Redundant Actor broadcast frames when EditableImage or textures change. ]=]
 RenderConfig.TextureSyncBroadcastFrames = 3 :: number
 
@@ -94,17 +97,23 @@ RenderConfig.SpriteQuadStride = 48 :: number
 --[=[ Initial capacity for staged billboard sprites per frame. ]=]
 RenderConfig.MaxVisibleSprites = 256 :: number
 
-RenderConfig.SphereLatitudeRings = 6 :: number
-RenderConfig.SphereLongitudeSegments = 10 :: number
-RenderConfig.CylinderSegments = 12 :: number
+RenderConfig.SphereLatitudeRings = 8 :: number
+RenderConfig.SphereLongitudeSegments = 14 :: number
+RenderConfig.CylinderSegments = 16 :: number
 
 RenderConfig.SunDirection = Vector3.new(-0.4, 0.85, -0.35).Unit :: Vector3
 RenderConfig.AmbientLight = 0.3 :: number
 RenderConfig.MinTriangleArea = 0.5 :: number
 
 RenderConfig.RenderNearClip = 0.4 :: number
-RenderConfig.RenderFarClip = 200 :: number
+RenderConfig.RenderFarClip = 320 :: number
 RenderConfig.GuardBandScale = 1.25 :: number
+
+--[=[ Planar shadow distance, caster, receiver, and cast-length ceilings. ]=]
+RenderConfig.ShadowDistance = 180 :: number
+RenderConfig.ShadowMaxCasters = 64 :: number
+RenderConfig.ShadowMaxReceivers = 8 :: number
+RenderConfig.ShadowMaxCastDistance = 64 :: number
 
 --[=[ ViewCulling, dominant occluder, observer sync, and virtual subdivision tunables. ]=]
 RenderConfig.UseBvhCulling = true :: boolean
@@ -113,7 +122,7 @@ RenderConfig.CullingPaddingAmount = 1.03 :: number
 RenderConfig.CullingBaseBackPadding = 3.5 :: number
 RenderConfig.CullingRadiusPaddingFactor = 0.35 :: number
 RenderConfig.CullingNearClip = 0.4 :: number
-RenderConfig.CullingFarClip = 200 :: number
+RenderConfig.CullingFarClip = 320 :: number
 RenderConfig.OccluderInscribedRadiusFactor = 0.32 :: number
 RenderConfig.OccluderMinProjectedRadius = 0.26 :: number
 

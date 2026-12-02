@@ -2,19 +2,28 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class EcsStorage
+	Client-side workspace-to-ECS synchronization, generational entity handles,
+	and contiguous buffer storage management.
+]=]
+
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+
+-- Libraries --
 const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
+const EcsBitfieldHelper = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("EcsBitfieldHelper"))
 const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 const GoodSignal = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("GoodSignal"))
 const EcsStorageHelper = require(script.Parent:WaitForChild("EcsStorageHelper"))
 
--- Settings --
+-- Configs --
 const MAX_ENTITIES = EcsConfigs.MaxEntities :: number
 const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
 const VISUAL_STRIDE = EcsConfigs.VisualStride :: number
@@ -34,6 +43,7 @@ local ActiveCount = 0 :: number
 local FreeCount = 0 :: number
 local HasWarnedFull = false :: boolean
 
+-- Buffers
 const SettingsBuffer = buffer.create(SETTINGS_STRIDE * MAX_ENTITIES)
 const VisualBuffer = buffer.create(VISUAL_STRIDE * MAX_ENTITIES)
 const PositionBuffer = buffer.create(POSITION_STRIDE * MAX_ENTITIES)
@@ -45,6 +55,7 @@ const DirtyFlagsBuffer = buffer.create(MAX_ENTITIES)
 const VersionBuffer = buffer.create(MAX_ENTITIES * 4)
 const FreeSlotsBuffer = buffer.create(MAX_ENTITIES * 4)
 
+-- Tables --
 const Generations = table.create(MAX_ENTITIES, 1) :: { number }
 const IdToPart = {} :: { [number]: BasePart }
 const PartToId = {} :: { [BasePart]: number }
@@ -71,9 +82,8 @@ const EcsStorageTable: EcsTypes.EcsStorageTable = {
 local EcsModule = {}
 EcsModule.EntityFreed = GoodSignal.new()
 
--- Functions --
-
-local function freePartSlot(Part: BasePart)
+-- Local Functions --
+local function FreePartSlot(Part: BasePart)
 	const Id = PartToId[Part]
 	if not Id then
 		return
@@ -105,7 +115,7 @@ local function freePartSlot(Part: BasePart)
 	EcsStorageTable.ActiveEntityCount = ActiveCount
 end
 
-local function registerPartInternal(Descendant: Instance, AllowInitialSleep: boolean): boolean
+local function RegisterPartInternal(Descendant: Instance, AllowInitialSleep: boolean): boolean
 	if Descendant:IsA("Terrain") or not Descendant:IsA("BasePart") then
 		return false
 	end
@@ -117,20 +127,19 @@ local function registerPartInternal(Descendant: Instance, AllowInitialSleep: boo
 	if FreeCount > 0 then
 		FreeCount -= 1
 		Id = buffer.readu32(FreeSlotsBuffer, FreeCount * 4)
-	else
-		if CurrentEntityCount >= MAX_ENTITIES then
-			if not HasWarnedFull then
-				HasWarnedFull = true
-				warn(
-					string.format(
-						"[EcsStorage] ECS is full (%d parts). %s and subsequent parts will be skipped.",
-						MAX_ENTITIES,
-						Descendant:GetFullName()
-					)
+	elseif CurrentEntityCount >= MAX_ENTITIES then
+		if not HasWarnedFull then
+			HasWarnedFull = true
+			warn(
+				string.format(
+					"[EcsStorage] ECS is full (%d parts). %s and subsequent parts will be skipped.",
+					MAX_ENTITIES,
+					Descendant:GetFullName()
 				)
-			end
-			return false
+			)
 		end
+		return false
+	else
 		CurrentEntityCount += 1
 		Id = CurrentEntityCount
 	end
@@ -139,7 +148,7 @@ local function registerPartInternal(Descendant: Instance, AllowInitialSleep: boo
 	IdToPart[Id] = Descendant
 	PartConnections[Descendant] = Descendant.AncestryChanged:Connect(function(_, NewParent: Instance?)
 		if NewParent == nil then
-			freePartSlot(Descendant)
+			FreePartSlot(Descendant)
 		end
 	end)
 	ActiveCount += 1
@@ -150,13 +159,19 @@ local function registerPartInternal(Descendant: Instance, AllowInitialSleep: boo
 	const ShapeId: number, ShapeSize: Vector3, BasisMode: number, InitialPos: Vector3, InitialOri: Vector3 =
 		EcsStorageHelper.GetShapeLayout(Descendant)
 	const TextureId = EcsStorageHelper.ResolvePartTextureId(Descendant)
+	const FaceMask = EcsBitfieldHelper.ResolvePartFaceMask(Descendant)
+	const CastShadow = EcsBitfieldHelper.ResolvePartCastShadow(Descendant)
 
 	ComponentLibrary.AddSettingsComponent(Id, EcsStorageTable)
 	ComponentLibrary.SetShapeId(ShapeId, Id, EcsStorageTable)
 	ComponentLibrary.SetTextureId(TextureId, Id, EcsStorageTable)
+	ComponentLibrary.SetFaceMask(FaceMask, Id, EcsStorageTable)
+	ComponentLibrary.SetCastShadow(CastShadow, Id, EcsStorageTable)
 	ComponentLibrary.AddSizeComponent(ShapeSize, Id, EcsStorageTable)
 	ComponentLibrary.AddVisualComponent(R, G, B, Id, EcsStorageTable, Alpha)
-	EcsStorageHelper.WriteTransformBuffers(PositionBuffer, OrientationBuffer, DirectionBuffer, Id, InitialPos, InitialOri, BasisMode)
+	EcsStorageHelper.WriteTransformBuffers(
+		PositionBuffer, OrientationBuffer, DirectionBuffer, Id, InitialPos, InitialOri, BasisMode, SettingsBuffer
+	)
 
 	buffer.writeu8(ActiveFlagsBuffer, Id - 1, 1)
 	SettingsComponent.MarkDirty(Id, EcsStorageTable)
@@ -169,6 +184,11 @@ local function registerPartInternal(Descendant: Instance, AllowInitialSleep: boo
 	end
 	return true
 end
+
+-- Functions --
+-- ============================================================================
+-- 1. WORKSPACE REGISTRATION & LIFECYCLE
+-- ============================================================================
 
 --[=[
 	Clears all ECS buffers and populates entities from `workspace:GetDescendants()`.
@@ -201,7 +221,7 @@ function EcsModule.PopulateStorageFromWorkspace(): number
 	EcsStorageTable.MutationRevision = (EcsStorageTable.MutationRevision or 0) + 1
 
 	for _, Descendant: Instance in ipairs(workspace:GetDescendants()) do
-		registerPartInternal(Descendant, true)
+		RegisterPartInternal(Descendant, true)
 	end
 	return CurrentEntityCount
 end
@@ -220,7 +240,7 @@ end
 	@return boolean -- True if registered into an ECS slot.
 ]=]
 function EcsModule.AddPart(Descendant: Instance): boolean
-	return registerPartInternal(Descendant, false)
+	return RegisterPartInternal(Descendant, false)
 end
 
 --[=[
@@ -275,7 +295,7 @@ function EcsModule.IsAlive(Handle: EntityHandle): boolean
 		return false
 	end
 	if Part.Parent == nil then
-		freePartSlot(Part)
+		FreePartSlot(Part)
 		return false
 	end
 	return Generations[Handle.Id] == Handle.Generation

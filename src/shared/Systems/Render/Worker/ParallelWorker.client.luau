@@ -4,8 +4,9 @@
 
 --[=[
 	@class ParallelWorker
-	Parallel Luau `Actor` worker executing entity staging, parallel local scatter,
-	direct peer-to-peer band exchange, `32x32` tile rasterization, and `EditableImage` uploads.
+	Parallel Luau `Actor` worker that stages its pre-organized band items and immediately
+	jumps into `32x32` tile rasterization without any post-stage serial sync or cross-actor
+	triangle exchange, synchronizing only once at the end to upload its band pixels.
 ]=]
 
 -- Services --
@@ -18,7 +19,6 @@ if not SelfActor or not SelfActor.Parent then
 end
 
 const WorkerFolder = SelfActor.Parent
-const StageReturnEvent = WorkerFolder:WaitForChild("StageReturnEvent") :: BindableEvent
 const BandReturnEvent = WorkerFolder:WaitForChild("BandReturnEvent") :: BindableEvent
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
@@ -32,7 +32,7 @@ if SelfActor:GetAttribute("IsPrepWorker") == true then
 	for i = 1, ActorCount do
 		WorkerActors[i] = WorkerFolder:WaitForChild("RenderWorker" .. tostring(i)) :: Actor
 	end
-	const PrepState = RendererCallbackHelper.CreatePrepState()
+	const PrepState = RendererCallbackHelper.CreatePrepState(true)
 	SelfActor:BindToMessageParallel("Sync Scene", function(Pos, Size, Dir, Vis, Prop, Ver, Count, Rev, Epoch)
 		debug.profilebegin("Prep_SyncScene")
 		RendererCallbackHelper.ApplyPrepScene(PrepState, Pos, Size, Dir, Vis, Prop, Ver, Count, Rev, Epoch)
@@ -40,133 +40,170 @@ if SelfActor:GetAttribute("IsPrepWorker") == true then
 	end)
 	SelfActor:BindToMessageParallel("Prep Frame", function(FrameId, CamBuf, SpriteSlice, SpriteCount, ResetDirty)
 		RendererCallbackHelper.RunPrepFrame(
-			PrepState, WorkerActors, StageReturnEvent, FrameId, CamBuf, SpriteSlice, SpriteCount, ResetDirty
+			PrepState, WorkerActors, FrameId, CamBuf, SpriteSlice, SpriteCount, ResetDirty
 		)
 	end)
-	SelfActor:BindToMessageParallel("Hist Diff", function(FrameId, DiffOut, MinRow, MaxRow, Elapsed, TriCount)
-		RendererCallbackHelper.RunPrepHistDiff(
-			PrepState, StageReturnEvent, FrameId, DiffOut, MinRow, MaxRow, Elapsed, TriCount
-		)
+	SelfActor:BindToMessageParallel("Raster Info", function(FrameId, BandStartY, BandEndY, BandInfoSlice)
+		RendererCallbackHelper.RunPrepRasterInfo(PrepState, FrameId, BandStartY, BandEndY, BandInfoSlice)
 	end)
-	SelfActor:BindToMessageParallel("Stage Returned", function(
-		ChunkIdx, FrameId, UntexTris, UntexBounds, UntexCount,
-		TexTris, TexBounds, TexCount, ChunkRowDiff, StageElapsed, MinRow, MaxRow
+	SelfActor:BindToMessageParallel(
+		"Worker Prep",
+		function(
+			FrameId, WorkerIdx, BandStartY, BandEndY, BandInfoSlice,
+			Ids, Depths, CullCount, SubPos, SubSize, SubParents, SubCount,
+			ShadowTris, ShadowBounds, ShadowCount, Width, Height, Epoch
+		)
+			RendererCallbackHelper.RunPrepWorkerChunk(
+				PrepState, FrameId, WorkerIdx, BandStartY, BandEndY, BandInfoSlice,
+				Ids, Depths, CullCount, SubPos, SubSize, SubParents, SubCount,
+				ShadowTris, ShadowBounds, ShadowCount, Width, Height, Epoch
+			)
+		end
 	)
-		RendererCallbackHelper.RunPrepStageReturn(
-			PrepState, WorkerActors, StageReturnEvent,
-			ChunkIdx, FrameId, UntexTris, UntexBounds, UntexCount,
-			TexTris, TexBounds, TexCount, ChunkRowDiff, StageElapsed, MinRow, MaxRow
-		)
-	end)
 	SelfActor:SetAttribute("WorkerReady", true)
 	return
 end
 
 const PrepActor = WorkerFolder:FindFirstChild("RenderPrepWorker") :: Actor?
+const SelfWorkerIdx = (SelfActor:GetAttribute("WorkerIndex") or 1) :: number
 
 -- Libraries --
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const ParallelWorkerHelper = require(RenderRoot:WaitForChild("Worker"):WaitForChild("ParallelWorkerHelper"))
+const WorkerPrepHelper = require(RenderRoot:WaitForChild("Worker"):WaitForChild("WorkerPrepHelper"))
 const TileRasterizerMath = require(RenderRoot:WaitForChild("Rasterizer"):WaitForChild("TileRasterizerMath"))
+const RasterInfoBuffer = require(RenderRoot:WaitForChild("Rasterizer"):WaitForChild("RasterInfoBuffer"))
 const RenderMath = require(RenderRoot:WaitForChild("Geometry"):WaitForChild("RenderMath"))
 const RenderEntityStageHelper =
 	require(RenderRoot:WaitForChild("Geometry"):WaitForChild("RenderStage"):WaitForChild("RenderEntityStageHelper"))
 const QuadRendererHelper = require(RenderRoot:WaitForChild("QuadRenderer"):WaitForChild("QuadRendererHelper"))
 
 -- Configs --
+const ACTOR_COUNT = RenderConfig.ActorCount :: number
 const MAX_WIDTH = RenderConfig.RenderWidth :: number
 const MAX_HEIGHT = RenderConfig.RenderHeight :: number
-const ACTOR_COUNT = RenderConfig.ActorCount :: number
-const SelfIdx = (tonumber(string.sub(SelfActor.Name, 13)) or 1) :: number
-const PeerActors = table.create(ACTOR_COUNT) :: { Actor }
-for i = 1, ACTOR_COUNT do
-	PeerActors[i] = WorkerFolder:WaitForChild("RenderWorker" .. tostring(i)) :: Actor
-end
+const TEXTURED_STRIDE = RenderConfig.RenderBufferLayoutSize :: number
 
 -- Tables --
 const WorkerState = ParallelWorkerHelper.CreateState()
+const WorkerPrepState = WorkerPrepHelper.CreateWorkerPrepState()
 const WorkerCamFrame: any = {}
 
 -- Local Functions --
-local function rasterizeAndUpload(
-	UntexBuf: buffer, UntexBytes: number, TexBuf: buffer, TexBytes: number,
-	FrameId: number, BandStartY: number, BandEndY: number,
-	DynamicWidth: number, DynamicHeight: number, WorkerIdx: number?, SpriteBuf: buffer?, SpriteCount: number?
+local function RasterizeAndUpload(
+	UntexBuf: buffer,
+	UntexBytes: number,
+	TexBuf: buffer,
+	TexBytes: number,
+	FrameId: number,
+	BandStartY: number,
+	BandEndY: number,
+	DynamicWidth: number,
+	DynamicHeight: number,
+	WorkerIdx: number?,
+	SpriteBuf: buffer?,
+	SpriteCount: number?,
+	StageElapsed: number?,
+	TriCount: number?,
+	GatherElapsed: number?,
+	RunNextPrep: boolean?,
+	PrepClockTime: number?
 )
 	const WorkerStart = os.clock() :: number
-	const ActiveWidth, ActiveHeight = math.clamp(DynamicWidth, 1, MAX_WIDTH), math.clamp(DynamicHeight, 1, MAX_HEIGHT)
-	if BandStartY > BandEndY then
-		const Elapsed = os.clock() - WorkerStart :: number
-		task.synchronize()
-		BandReturnEvent:Fire(WorkerState.EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, Elapsed, 0, WorkerIdx)
-		return
+	const ActiveWidth = math.clamp(DynamicWidth, 1, MAX_WIDTH) :: number
+	const ActiveHeight = math.clamp(DynamicHeight, 1, MAX_HEIGHT) :: number
+	const StageTime = StageElapsed or 0 :: number
+	const StagedTris = TriCount or 0 :: number
+	const GatherTime = GatherElapsed or 0 :: number
+	const ResolvedWorkerIdx = (WorkerIdx or SelfWorkerIdx) :: number
+
+	local BandSlice = WorkerState.EmptyPayload :: buffer
+	local BandInfoSlice = WorkerState.EmptyPayload :: buffer
+	local BandHeight = 0 :: number
+	if BandStartY <= BandEndY then
+		const ActiveSpriteCount = (SpriteCount or 0) :: number
+		const HasBandSprites = (
+			ActiveSpriteCount > 0 and SpriteBuf ~= nil and buffer.len(SpriteBuf) >= QuadRendererHelper.SpriteStride
+		) :: boolean
+		BandHeight = BandEndY - BandStartY + 1
+		const BandBytes = BandHeight * ActiveWidth * 4 :: number
+		const AcquiredSlice: buffer, BandZSlice: buffer? =
+			ParallelWorkerHelper.AcquireBandBuffers(WorkerState, BandBytes, HasBandSprites)
+		BandSlice = AcquiredSlice
+		BandInfoSlice = ParallelWorkerHelper.AcquireBandInfoBuffer(WorkerState, BandHeight)
+
+		const BandInput = ParallelWorkerHelper.PrepareBandInput(
+			WorkerState, UntexBuf, UntexBytes, TexBuf, TexBytes,
+			ActiveWidth, ActiveHeight, BandSlice, BandZSlice, BandStartY, BandEndY, BandInfoSlice
+		)
+		debug.profilebegin("Worker_RasterizeBandDual")
+		TileRasterizerMath.RasterizeBandDual(BandInput)
+		debug.profileend()
+
+		if HasBandSprites and BandZSlice ~= nil and SpriteBuf ~= nil then
+			debug.profilebegin("Worker_RasterizeSprites")
+			QuadRendererHelper.RasterizeSpriteBand(
+				BandSlice, BandZSlice, ActiveWidth, BandStartY, BandEndY,
+				SpriteBuf, ActiveSpriteCount, WorkerState.TextureBuffers, WorkerState.TextureWidth
+			)
+			RasterInfoBuffer.AddSpriteBandWork(BandInfoSlice, BandStartY, BandEndY, SpriteBuf, ActiveSpriteCount)
+			debug.profileend()
+		end
 	end
 
-	const ActiveSpriteCount = (SpriteCount or 0) :: number
-	const HasBandSprites = (
-		ActiveSpriteCount > 0 and SpriteBuf ~= nil and buffer.len(SpriteBuf) >= QuadRendererHelper.SpriteStride
-	) :: boolean
-	const BandHeight = BandEndY - BandStartY + 1 :: number
-	const BandBytes = BandHeight * ActiveWidth * 4 :: number
-	const BandSlice: buffer, BandZSlice: buffer? =
-		ParallelWorkerHelper.AcquireBandBuffers(WorkerState, BandBytes, HasBandSprites)
-
-	const BandInput = ParallelWorkerHelper.PrepareBandInput(
-		WorkerState, UntexBuf, UntexBytes, TexBuf, TexBytes,
-		ActiveWidth, ActiveHeight, BandSlice, BandZSlice, BandStartY, BandEndY
-	)
-	debug.profilebegin("Worker_RasterizeBandDual")
-	TileRasterizerMath.RasterizeBandDual(BandInput)
-	debug.profileend()
-
-	if HasBandSprites and BandZSlice ~= nil and SpriteBuf ~= nil then
-		debug.profilebegin("Worker_RasterizeSprites")
-		QuadRendererHelper.RasterizeSpriteBand(
-			BandSlice, BandZSlice, ActiveWidth, BandStartY, BandEndY,
-			SpriteBuf, ActiveSpriteCount, WorkerState.TextureBuffers, WorkerState.TextureWidth
-		)
-		debug.profileend()
+	local IdsSlice, DepthsSlice, CullCount = WorkerState.EmptyPayload, WorkerState.EmptyPayload, 0
+	local SubPos, SubSize, SubParents, SubCount =
+		WorkerState.EmptyPayload, WorkerState.EmptyPayload, WorkerState.EmptyPayload, 0
+	local ShadowTris, ShadowBounds, ShadowCount, PrepEpoch =
+		WorkerState.EmptyPayload, WorkerState.EmptyPayload, 0, -1
+	if RunNextPrep == true and PrepActor ~= nil then
+		IdsSlice, DepthsSlice, CullCount, SubPos, SubSize, SubParents, SubCount, ShadowTris, ShadowBounds, ShadowCount, PrepEpoch =
+			WorkerPrepHelper.RunShardedPrep(
+				WorkerPrepState, ResolvedWorkerIdx, ACTOR_COUNT, WorkerCamFrame, PrepClockTime or 12
+			)
 	end
 
 	const WorkerCompute = os.clock() - WorkerStart :: number
 	const ActiveImg = WorkerState.TargetEditableImage
 	task.synchronize()
-	if ActiveImg ~= nil then
+	if PrepActor ~= nil then
+		if RunNextPrep == true then
+			PrepActor:SendMessage(
+				"Worker Prep", FrameId, ResolvedWorkerIdx, BandStartY, BandEndY, BandInfoSlice,
+				IdsSlice, DepthsSlice, CullCount, SubPos, SubSize, SubParents, SubCount,
+				ShadowTris, ShadowBounds, ShadowCount, ActiveWidth, ActiveHeight, PrepEpoch
+			)
+		elseif BandStartY <= BandEndY then
+			PrepActor:SendMessage("Raster Info", FrameId, BandStartY, BandEndY, BandInfoSlice)
+		end
+	end
+	if ActiveImg ~= nil and BandStartY <= BandEndY then
 		debug.profilebegin("Worker_UploadBand")
 		const UploadStart = os.clock() :: number
 		ActiveImg:WritePixelsBuffer(Vector2.new(0, BandStartY), Vector2.new(ActiveWidth, BandHeight), BandSlice)
 		const UploadElapsed = os.clock() - UploadStart :: number
 		debug.profileend()
 		BandReturnEvent:Fire(
-			WorkerState.EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, UploadElapsed, WorkerIdx
+			WorkerState.EmptyPayload, FrameId, BandStartY, BandEndY, ActiveWidth,
+			WorkerCompute, UploadElapsed, ResolvedWorkerIdx, BandInfoSlice, StageTime, StagedTris, GatherTime
 		)
 		return
 	end
-	BandReturnEvent:Fire(BandSlice, FrameId, BandStartY, BandEndY, ActiveWidth, WorkerCompute, 0, WorkerIdx)
-end
-
-local function tryTriggerMeshRaster(FrameId: number)
-	if
-		WorkerState.MeshFrameId ~= FrameId
-		or not WorkerState.MeshSelfReady
-		or WorkerState.MeshReceivedCount < WorkerState.MeshExpectedChunks
-		or WorkerState.MeshRasterizedFrame == FrameId
-	then
-		return
-	end
-	WorkerState.MeshRasterizedFrame = FrameId
-	debug.profilebegin("Worker_MergeMesh")
-	const OutU, TotalU, OutT, TotalT = ParallelWorkerHelper.MergeMeshBandSlices(WorkerState)
-	debug.profileend()
-	rasterizeAndUpload(
-		OutU, TotalU, OutT, TotalT, FrameId, WorkerState.MeshBandStartY, WorkerState.MeshBandEndY,
-		WorkerState.MeshWidth, WorkerState.MeshHeight, SelfIdx, WorkerState.MeshSpriteBuf, WorkerState.MeshSpriteCount
+	BandReturnEvent:Fire(
+		if BandStartY <= BandEndY then BandSlice else WorkerState.EmptyPayload,
+		FrameId, BandStartY, BandEndY, ActiveWidth,
+		WorkerCompute, 0, ResolvedWorkerIdx, BandInfoSlice, StageTime, StagedTris, GatherTime
 	)
 end
 
+-- Functions --
 -- ============================================================================
--- 1. WORKER RESOURCE BINDINGS
+-- 1. WORKER RESOURCE & SCENE BINDINGS
 -- ============================================================================
+
+SelfActor:BindToMessageParallel("Sync Scene", function(Pos, Size, Dir, Vis, Prop, Ver, Count, Rev, Epoch)
+	WorkerPrepHelper.ApplyWorkerScene(WorkerPrepState, Pos, Size, Dir, Vis, Prop, Ver, Count, Rev, Epoch)
+end)
 
 SelfActor:BindToMessageParallel("Set Target Image", function(NewImage: EditableImage?)
 	WorkerState.TargetEditableImage = NewImage
@@ -181,105 +218,66 @@ SelfActor:BindToMessageParallel(
 )
 
 -- ============================================================================
--- 2. PARALLEL GEOMETRY STAGING, LOCAL SCATTER & DIRECT MESH RASTERIZATION
+-- 2. DIRECT PARALLEL STAGE, RASTERIZATION & SHARDED PREP EXECUTION
 -- ============================================================================
 
-SelfActor:BindToMessageParallel("Stage Entities", function(
-	ChunkIdx: number, PosSlice: buffer, SizeSlice: buffer, DirSlice: buffer, VisSlice: buffer, PropSlice: buffer,
-	ChunkEntityCount: number, CamOrBuf: any, FrameId: number, BandMetaBuf: buffer?, DispatchedChunks: number?,
-	ShadowBuf: buffer?, ShadowBytes: number?, SpriteBuf: buffer?, SpriteCount: number?
+SelfActor:BindToMessageParallel("Stage And Rasterize", function(
+	PosSlice: buffer,
+	SizeSlice: buffer,
+	DirSlice: buffer,
+	VisSlice: buffer,
+	PropSlice: buffer,
+	ItemCount: number,
+	CamOrBuf: any,
+	FrameId: number,
+	BandStartY: number,
+	BandEndY: number,
+	DynamicWidth: number,
+	DynamicHeight: number,
+	WorkerIdx: number,
+	ShadowBuf: buffer?,
+	ShadowBytes: number?,
+	SpriteBuf: buffer?,
+	SpriteCount: number?,
+	GatherElapsed: number?
 )
-	debug.profilebegin("Worker_StageEntities")
-	const StageStart = os.clock() :: number
+	local ClockTime = 12 :: number
 	local Cam: RenderEntityStageHelper.CameraFrame
 	if typeof(CamOrBuf) == "buffer" then
-		RenderMath.UnpackCameraFrame(CamOrBuf, WorkerCamFrame, nil, nil)
+		ClockTime = RenderMath.UnpackCameraFrame(CamOrBuf, WorkerCamFrame, nil, nil)
 		Cam = WorkerCamFrame
 	else
 		Cam = CamOrBuf
 	end
-	const DiffBytes = ParallelWorkerHelper.PrepareStageInput(
-		WorkerState, PosSlice, SizeSlice, DirSlice, VisSlice, PropSlice, ChunkEntityCount, Cam.Height
-	)
-	const UntexCount: number, TexCount: number = RenderEntityStageHelper.StageEntitySlice(
-		WorkerState.SliceCtx, Cam, WorkerState.ScratchCtx, WorkerState.StageOutCtx
-	)
-	debug.profileend()
 
-	if BandMetaBuf ~= nil then
-		debug.profilebegin("Worker_LocalScatter")
-		const WorkerCount, ActiveHeight, SelfStartY, SelfEndY =
-			ParallelWorkerHelper.ScatterLocalStage(WorkerState, UntexCount, TexCount, BandMetaBuf, SelfIdx)
-		const DiffOut, MinRow, MaxRow = ParallelWorkerHelper.PackDiffOnly(WorkerState, DiffBytes)
-		const Elapsed = os.clock() - StageStart :: number
+	local UntexCount, TexCount, StageElapsed = 0, 0, 0
+	if ItemCount > 0 and BandStartY <= BandEndY then
+		debug.profilebegin("Worker_StageEntities")
+		const StageStart = os.clock() :: number
+		ParallelWorkerHelper.PrepareStageInput(
+			WorkerState, PosSlice, SizeSlice, DirSlice, VisSlice, PropSlice, ItemCount, Cam.Height
+		)
+		UntexCount, TexCount = RenderEntityStageHelper.StageEntitySlice(
+			WorkerState.SliceCtx, Cam, WorkerState.ScratchCtx, WorkerState.StageOutCtx
+		)
+		StageElapsed = os.clock() - StageStart
 		debug.profileend()
-
-		task.synchronize()
-		debug.profilebegin("Worker_SendPeerChunks")
-		const OutU, OutUB = WorkerState.LocalScatterOutUT, WorkerState.LocalScatterOutUB
-		const OutT, OutTB = WorkerState.LocalScatterOutTT, WorkerState.LocalScatterOutTB
-		for TargetW = 1, WorkerCount do
-			if TargetW ~= SelfIdx then
-				PeerActors[TargetW]:SendMessage(
-					"Band Chunk", FrameId, SelfIdx, OutU[TargetW], OutUB[TargetW], OutT[TargetW], OutTB[TargetW]
-				)
-			end
-		end
-		if PrepActor ~= nil then
-			PrepActor:SendMessage("Hist Diff", FrameId, DiffOut, MinRow, MaxRow, Elapsed, UntexCount + TexCount)
-		end
-		debug.profileend()
-
-		if FrameId < WorkerState.MeshFrameId then return end
-		if FrameId > WorkerState.MeshFrameId then
-			WorkerState.MeshFrameId, WorkerState.MeshSelfReady, WorkerState.MeshReceivedCount = FrameId, false, 0
-		end
-		WorkerState.MeshUntexBufs[SelfIdx], WorkerState.MeshUntexBytes[SelfIdx] = OutU[SelfIdx], OutUB[SelfIdx]
-		WorkerState.MeshTexBufs[SelfIdx], WorkerState.MeshTexBytes[SelfIdx] = OutT[SelfIdx], OutTB[SelfIdx]
-		WorkerState.MeshBandStartY, WorkerState.MeshBandEndY = SelfStartY, SelfEndY
-		WorkerState.MeshWidth, WorkerState.MeshHeight = Cam.Width, ActiveHeight
-		WorkerState.MeshExpectedChunks = DispatchedChunks or WorkerCount
-		WorkerState.MeshShadowBuf, WorkerState.MeshShadowBytes = ShadowBuf or WorkerState.EmptyPayload, ShadowBytes or 0
-		WorkerState.MeshSpriteBuf, WorkerState.MeshSpriteCount = SpriteBuf or WorkerState.EmptyPayload, SpriteCount or 0
-		WorkerState.MeshSelfReady = true
-		WorkerState.MeshReceivedCount += 1
-		if WorkerState.MeshReceivedCount >= WorkerState.MeshExpectedChunks and WorkerState.MeshRasterizedFrame ~= FrameId then
-			task.desynchronize()
-			tryTriggerMeshRaster(FrameId)
-		end
-		return
 	end
 
-	const UntexTrisOut, UntexBoundsOut, TexTrisOut, TexBoundsOut, DiffOut, MinRow, MaxRow =
-		ParallelWorkerHelper.PackStageOutput(WorkerState, UntexCount, TexCount, DiffBytes)
-	const Elapsed = os.clock() - StageStart :: number
-	task.synchronize()
-	if PrepActor ~= nil then
-		PrepActor:SendMessage(
-			"Stage Returned", ChunkIdx, FrameId, UntexTrisOut, UntexBoundsOut, UntexCount,
-			TexTrisOut, TexBoundsOut, TexCount, DiffOut, Elapsed, MinRow, MaxRow
-		)
-	else
-		StageReturnEvent:Fire(
-			ChunkIdx, FrameId, UntexTrisOut, UntexBoundsOut, UntexCount,
-			TexTrisOut, TexBoundsOut, TexCount, DiffOut, Elapsed, MinRow, MaxRow
-		)
-	end
+	const UntexBuf: buffer, UntexBytes: number =
+		ParallelWorkerHelper.MergeShadowSlice(WorkerState, UntexCount, ShadowBuf, ShadowBytes)
+	const TexBytes = TexCount * TEXTURED_STRIDE :: number
+	const TexBuf = if TexBytes > 0 then WorkerState.StageTexTris else WorkerState.EmptyPayload
+	const TotalTris = UntexCount + TexCount + ((ShadowBytes or 0) // 32) :: number
+
+	RasterizeAndUpload(
+		UntexBuf, UntexBytes, TexBuf, TexBytes,
+		FrameId, BandStartY, BandEndY, DynamicWidth, DynamicHeight,
+		WorkerIdx, SpriteBuf, SpriteCount, StageElapsed, TotalTris, GatherElapsed,
+		typeof(CamOrBuf) == "buffer", ClockTime
+	)
 end)
 
-SelfActor:BindToMessageParallel("Band Chunk", function(
-	FrameId: number, SrcIdx: number, UBuf: buffer, UBytes: number, TBuf: buffer, TBytes: number
-)
-	if FrameId < WorkerState.MeshFrameId then return end
-	if FrameId > WorkerState.MeshFrameId then
-		WorkerState.MeshFrameId, WorkerState.MeshSelfReady, WorkerState.MeshReceivedCount = FrameId, false, 0
-	end
-	WorkerState.MeshUntexBufs[SrcIdx], WorkerState.MeshUntexBytes[SrcIdx] = UBuf, UBytes
-	WorkerState.MeshTexBufs[SrcIdx], WorkerState.MeshTexBytes[SrcIdx] = TBuf, TBytes
-	WorkerState.MeshReceivedCount += 1
-	tryTriggerMeshRaster(FrameId)
-end)
-
-SelfActor:BindToMessageParallel("Execute Rendering", rasterizeAndUpload)
+SelfActor:BindToMessageParallel("Execute Rendering", RasterizeAndUpload)
 
 SelfActor:SetAttribute("WorkerReady", true)

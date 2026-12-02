@@ -2,66 +2,61 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class RenderWorkerGateway
+	Manages display `ScreenGui`/`EditableImage` creation, parallel worker `Actor`
+	lifecycle, pre-parallel item organization dispatch (`OrganizeItems` +
+	`SendOrganizedBands`), and direct tile-band dispatch.
+]=]
+
 -- Services --
 const Players = game:GetService("Players") :: Players
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 const AssetService = game:GetService("AssetService") :: AssetService
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const WorkerTemplate = RenderRoot:WaitForChild("Worker"):WaitForChild("ParallelWorker") :: LocalScript
 
+-- Libraries --
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
-const RenderMath = require(RenderRoot:WaitForChild("Geometry"):WaitForChild("RenderMath"))
 const QuadRendererHelper = require(RenderRoot:WaitForChild("QuadRenderer"):WaitForChild("QuadRendererHelper"))
-const WorkerPartitionHelper = require(script.Parent:WaitForChild("WorkerPartitionHelper"))
+const WorkerItemOrganizer = require(script.Parent:WaitForChild("WorkerItemOrganizer"))
 
--- Settings --
+-- Configs --
 const ACTOR_COUNT = RenderConfig.ActorCount :: number
 const TEXTURE_SIZE = RenderConfig.TextureSize :: number
 const IMAGE_LABEL_NAME = RenderConfig.RendererImageLabelName :: string
-const COMPONENT_STRIDE = EcsConfigs.PositionStride :: number
-const DIRECTION_STRIDE = EcsConfigs.DirectionStride :: number
-const VISUAL_STRIDE = EcsConfigs.VisualStride :: number
-const PROPERTIES_STRIDE = EcsConfigs.SettingsStride :: number
 const MAX_WORKER_SLOTS = RenderConfig.MaxWorkerSlots :: number
-const STAGE_CHUNK_BUCKET_ENTITIES = 32 :: number
 const PLAYER_GUI_TIMEOUT = 10 :: number
 const WORKER_FOLDER_NAME = "RenderWorkers" :: string
-const VIRTUAL_SUB_BIT = 0x80000000 :: number
-const SUB_INDEX_MASK = 0x7FFFFFFF :: number
 
--- Variables --
-const EmptySpriteSlice = buffer.create(0) :: buffer
-const StageChunkCounts = table.create(MAX_WORKER_SLOTS, 0) :: { number }
-const CachedStageChunkCap = table.create(MAX_WORKER_SLOTS, 0) :: { number }
-const CachedPosSlices, CachedSizeSlices, CachedDirSlices = {} :: { buffer }, {} :: { buffer }, {} :: { buffer }
-const CachedVisSlices, CachedPropSlices = {} :: { buffer }, {} :: { buffer }
+-- Buffers
+const EmptyPayload = buffer.create(0) :: buffer
+
+-- Tables --
+const OrganizedItemCounts = table.create(MAX_WORKER_SLOTS, 0) :: { number }
+const OrganizedSliceCaps = table.create(MAX_WORKER_SLOTS, 0) :: { number }
+const OrganizedPosSlices, OrganizedSizeSlices, OrganizedDirSlices = {} :: { buffer }, {} :: { buffer }, {} :: { buffer }
+const OrganizedVisSlices, OrganizedPropSlices = {} :: { buffer }, {} :: { buffer }
 
 local RenderWorkerGateway = {}
 
 -- Functions --
-
-local function ensureStageChunkBuffers(SlotIdx: number, ChunkCount: number)
-	const BucketCount = STAGE_CHUNK_BUCKET_ENTITIES
-		* ((ChunkCount + STAGE_CHUNK_BUCKET_ENTITIES - 1) // STAGE_CHUNK_BUCKET_ENTITIES) :: number
-	const PrevCap = CachedStageChunkCap[SlotIdx] :: number
-	if PrevCap < ChunkCount or PrevCap > BucketCount + STAGE_CHUNK_BUCKET_ENTITIES then
-		CachedStageChunkCap[SlotIdx] = BucketCount
-		CachedPosSlices[SlotIdx] = buffer.create(BucketCount * COMPONENT_STRIDE)
-		CachedSizeSlices[SlotIdx] = buffer.create(BucketCount * COMPONENT_STRIDE)
-		CachedDirSlices[SlotIdx] = buffer.create(BucketCount * DIRECTION_STRIDE)
-		CachedVisSlices[SlotIdx] = buffer.create(BucketCount * VISUAL_STRIDE)
-		CachedPropSlices[SlotIdx] = buffer.create(BucketCount * PROPERTIES_STRIDE)
-	end
-end
+-- ============================================================================
+-- 1. DISPLAY GUI & WORKER LIFECYCLE
+-- ============================================================================
 
 --[=[
 	Creates the display `ScreenGui`, `ImageLabel`, and `EditableImage` framebuffer.
+	@param TargetParent Instance? -- Optional GUI parent override (defaults to `PlayerGui`).
+	@param Width number -- Framebuffer width in pixels.
+	@param Height number -- Framebuffer height in pixels.
+	@param GuiName string -- ScreenGui instance name.
+	@return (ScreenGui?, ImageLabel?, EditableImage?) -- Created display objects.
 ]=]
 function RenderWorkerGateway.CreateDisplayGui(
 	TargetParent: Instance?, Width: number, Height: number, GuiName: string
@@ -99,11 +94,15 @@ function RenderWorkerGateway.CreateDisplayGui(
 end
 
 --[=[
-	Spawns parallel `Actor` workers and wires stage/band return `BindableEvent` listeners.
+	Spawns parallel `Actor` workers and wires the `BandReturnEvent` completion listener.
+	@param BindWorkers boolean -- Whether to spawn parallel worker Actors.
+	@param OnBandReturned function -- Callback invoked when a worker finishes rasterizing its Y-band.
+	@param GetActiveFrameAndImage function -- Accessor returning `(ActiveFrameId, EditableImage?)`.
+	@return ({ Actor }, Folder?, { RBXScriptConnection }) -- Worker actors, folder, and event connections.
 ]=]
 function RenderWorkerGateway.InitializeWorkers(
-	BindWorkers: boolean, OnStageReturned: (...any) -> (),
-	OnBandReturned: (FrameId: number, WorkerCpuTime: number, UploadCpuTime: number, WorkerIdx: number) -> (),
+	BindWorkers: boolean,
+	OnBandReturned: (number, number, number, number, number?, number?, buffer?, number?, number?, number?) -> (),
 	GetActiveFrameAndImage: () -> (number, EditableImage?)
 ): ({ Actor }, Folder?, { RBXScriptConnection })
 	if not BindWorkers then return {}, nil, {} end
@@ -116,16 +115,14 @@ function RenderWorkerGateway.InitializeWorkers(
 
 	const WorkerFolder = Instance.new("Folder")
 	WorkerFolder.Name = WORKER_FOLDER_NAME
-	const StageReturnEvent = Instance.new("BindableEvent")
-	StageReturnEvent.Name, StageReturnEvent.Parent = "StageReturnEvent", WorkerFolder
 	const BandReturnEvent = Instance.new("BindableEvent")
 	BandReturnEvent.Name, BandReturnEvent.Parent = "BandReturnEvent", WorkerFolder
 
 	const Connections = {
-		StageReturnEvent.Event:Connect(OnStageReturned),
 		BandReturnEvent.Event:Connect(function(
-			BandPixelSlice: buffer, FrameId: number, BandStartY: number, BandEndY: number,
-			BandWidth: number, WorkerComputeSeconds: number, WorkerUploadSeconds: number, WorkerIdx: number
+			BandPixelSlice: buffer, FrameId: number, BandStartY: number, BandEndY: number, BandWidth: number,
+			WorkerComputeSeconds: number, WorkerUploadSeconds: number, WorkerIdx: number,
+			BandInfoSlice: buffer?, StageElapsed: number?, TriCount: number?, GatherElapsed: number?
 		)
 			const ActiveFrameId: number, ActiveImg: EditableImage? = GetActiveFrameAndImage()
 			if FrameId ~= ActiveFrameId then return end
@@ -137,7 +134,10 @@ function RenderWorkerGateway.InitializeWorkers(
 				)
 				UploadElapsed += os.clock() - UploadStart
 			end
-			OnBandReturned(FrameId, WorkerComputeSeconds, UploadElapsed, WorkerIdx)
+			OnBandReturned(
+				FrameId, WorkerComputeSeconds, UploadElapsed, WorkerIdx,
+				BandStartY, BandEndY, BandInfoSlice, StageElapsed, TriCount, GatherElapsed
+			)
 		end),
 	}
 
@@ -151,6 +151,7 @@ function RenderWorkerGateway.InitializeWorkers(
 	for i = 1, ACTOR_COUNT do
 		const WorkerActor = Instance.new("Actor")
 		WorkerActor.Name, WorkerActor.Parent = "RenderWorker" .. tostring(i), WorkerFolder
+		WorkerActor:SetAttribute("WorkerIndex", i)
 		const WorkerScript = WorkerTemplate:Clone()
 		WorkerScript.Name, WorkerScript.Enabled, WorkerScript.Parent = "ParallelWorker", true, WorkerActor
 		table.insert(WorkerActors, WorkerActor)
@@ -161,6 +162,8 @@ end
 
 --[=[
 	Disconnects worker events and destroys `WorkerFolder`.
+	@param WorkerFolder Folder? -- Worker container folder.
+	@param Connections { RBXScriptConnection } -- Active event connections.
 ]=]
 function RenderWorkerGateway.ShutdownWorkers(WorkerFolder: Folder?, Connections: { RBXScriptConnection })
 	for _, Connection: RBXScriptConnection in ipairs(Connections) do Connection:Disconnect() end
@@ -170,6 +173,8 @@ end
 
 --[=[
 	Returns whether every `Actor` in `WorkerActors` (and `RenderPrepWorker` when present) has `WorkerReady == true`.
+	@param WorkerActors { Actor } -- Spawned worker actors.
+	@return boolean -- True when all workers are ready.
 ]=]
 function RenderWorkerGateway.AreWorkersReady(WorkerActors: { Actor }): boolean
 	const Count = #WorkerActors :: number
@@ -185,6 +190,8 @@ end
 
 --[=[
 	Broadcasts `TargetImage` to all `WorkerActors`.
+	@param WorkerActors { Actor } -- Spawned worker actors.
+	@param TargetImage EditableImage? -- Active framebuffer target.
 ]=]
 function RenderWorkerGateway.BroadcastTargetImage(WorkerActors: { Actor }, TargetImage: EditableImage?)
 	for _, TargetActor: Actor in ipairs(WorkerActors) do TargetActor:SendMessage("Set Target Image", TargetImage) end
@@ -192,6 +199,8 @@ end
 
 --[=[
 	Broadcasts `LoadedTextureBuffers` to all `WorkerActors`.
+	@param WorkerActors { Actor } -- Spawned worker actors.
+	@param LoadedTextureBuffers { [number]: buffer } -- Map of `TextureId -> RGBA buffer`.
 ]=]
 function RenderWorkerGateway.BroadcastTextures(WorkerActors: { Actor }, LoadedTextureBuffers: { [number]: buffer })
 	for _, TargetActor: Actor in ipairs(WorkerActors) do
@@ -199,130 +208,91 @@ function RenderWorkerGateway.BroadcastTextures(WorkerActors: { Actor }, LoadedTe
 	end
 end
 
+-- ============================================================================
+-- 2. PRE-PARALLEL ITEM ORGANIZATION & DIRECT WORKER DISPATCH
+-- ============================================================================
+
 --[=[
-	Packs front-to-back entity chunks from `Storage` into cached per-worker slice buffers (parallel-safe).
-	Interleaves `SortedIds` round-robin across workers so near/mid/far clipping load is balanced.
+	Organizes visible entities into per-worker Y-band slices before parallel execution starts.
+	@param WorkerCount number -- Active parallel worker Actor count.
+	@param Storage EcsTypes.EcsStorageTable -- Source ECS storage table.
+	@param EntityCount number -- Visible entity count.
+	@param SortedIds buffer? -- Optional front-to-back `u32` entity key buffer.
+	@param SubScratch any? -- Optional virtual subdivision scratch table.
+	@param Cam any -- Active `CameraFrame`.
+	@param RowToWorker buffer -- `u8` scanline-to-worker lookup table.
+	@param ActiveHeight number -- Active frame height in scanlines.
+	@return number -- Number of worker slots organized.
 ]=]
-function RenderWorkerGateway.PackStageChunks(
+function RenderWorkerGateway.OrganizeItems(
 	WorkerCount: number, Storage: EcsTypes.EcsStorageTable, EntityCount: number,
-	SortedIds: buffer?, SubScratch: any?, WorkerWeights: { number }?
+	SortedIds: buffer?, SubScratch: any?, Cam: any, RowToWorker: buffer, ActiveHeight: number
 ): number
-	if WorkerCount <= 0 or EntityCount <= 0 then return 0 end
-	const PosBuf, SizeBuf, DirBuf = Storage.Position, Storage.Size, Storage.Direction
-	const VisBuf, PropBuf = Storage.Visual, Storage.Settings
-
-	if SortedIds ~= nil and SubScratch ~= nil then
-		const Dispatched = math.min(WorkerCount, EntityCount) :: number
-		const BaseCount = EntityCount // Dispatched :: number
-		const Rem = EntityCount - BaseCount * Dispatched :: number
-		const SubPos, SubSize, SubParents = SubScratch.SubPositions, SubScratch.SubSizes, SubScratch.SubParentIdxs
-		for i = 1, Dispatched do
-			const ChunkCount = BaseCount + (if i <= Rem then 1 else 0) :: number
-			StageChunkCounts[i] = ChunkCount
-			ensureStageChunkBuffers(i, ChunkCount)
-			const PosSlice, SizeSlice, DirSlice = CachedPosSlices[i], CachedSizeSlices[i], CachedDirSlices[i]
-			const VisSlice, PropSlice = CachedVisSlices[i], CachedPropSlices[i]
-			local SrcIdx = i - 1 :: number
-			for LocalSlot = 0, ChunkCount - 1 do
-				const Key = buffer.readu32(SortedIds, SrcIdx * 4) :: number
-				const DstComp, DstDir, Dst4 = LocalSlot * COMPONENT_STRIDE, LocalSlot * DIRECTION_STRIDE, LocalSlot * 4
-				local SrcPosBuf, SrcSizeBuf = PosBuf, SizeBuf
-				local SrcComp, MetaIdx = Key * COMPONENT_STRIDE, Key
-				if bit32.btest(Key, VIRTUAL_SUB_BIT) then
-					const SubIdx = bit32.band(Key, SUB_INDEX_MASK) - 1 :: number
-					SrcPosBuf, SrcSizeBuf = SubPos, SubSize
-					SrcComp, MetaIdx = SubIdx * COMPONENT_STRIDE, buffer.readu32(SubParents, SubIdx * 4)
-				end
-				const Meta4 = MetaIdx * 4 :: number
-				buffer.writeu32(PosSlice, DstComp, buffer.readu32(SrcPosBuf, SrcComp))
-				buffer.writeu32(PosSlice, DstComp + 4, buffer.readu32(SrcPosBuf, SrcComp + 4))
-				buffer.writeu32(PosSlice, DstComp + 8, buffer.readu32(SrcPosBuf, SrcComp + 8))
-				buffer.writeu32(SizeSlice, DstComp, buffer.readu32(SrcSizeBuf, SrcComp))
-				buffer.writeu32(SizeSlice, DstComp + 4, buffer.readu32(SrcSizeBuf, SrcComp + 4))
-				buffer.writeu32(SizeSlice, DstComp + 8, buffer.readu32(SrcSizeBuf, SrcComp + 8))
-				buffer.copy(DirSlice, DstDir, DirBuf, MetaIdx * DIRECTION_STRIDE, DIRECTION_STRIDE)
-				buffer.writeu32(VisSlice, Dst4, buffer.readu32(VisBuf, Meta4))
-				buffer.writeu32(PropSlice, Dst4, buffer.readu32(PropBuf, Meta4))
-				SrcIdx += Dispatched
-			end
-		end
-		return Dispatched
-	end
-
-	const DispatchedChunks =
-		WorkerPartitionHelper.ComputeStageChunkCounts(EntityCount, WorkerCount, StageChunkCounts, WorkerWeights) :: number
-	local StartIdx = 0 :: number
-	for i = 1, DispatchedChunks do
-		const ChunkCount = StageChunkCounts[i] :: number
-		ensureStageChunkBuffers(i, ChunkCount)
-		buffer.copy(CachedPosSlices[i], 0, PosBuf, StartIdx * COMPONENT_STRIDE, ChunkCount * COMPONENT_STRIDE)
-		buffer.copy(CachedSizeSlices[i], 0, SizeBuf, StartIdx * COMPONENT_STRIDE, ChunkCount * COMPONENT_STRIDE)
-		buffer.copy(CachedDirSlices[i], 0, DirBuf, StartIdx * DIRECTION_STRIDE, ChunkCount * DIRECTION_STRIDE)
-		buffer.copy(CachedVisSlices[i], 0, VisBuf, StartIdx * VISUAL_STRIDE, ChunkCount * VISUAL_STRIDE)
-		buffer.copy(CachedPropSlices[i], 0, PropBuf, StartIdx * PROPERTIES_STRIDE, ChunkCount * PROPERTIES_STRIDE)
-		StartIdx += ChunkCount
-	end
-	return DispatchedChunks
+	return WorkerItemOrganizer.OrganizeItems(
+		WorkerCount, Storage, EntityCount, SortedIds, SubScratch, Cam, RowToWorker, ActiveHeight,
+		OrganizedItemCounts, OrganizedSliceCaps,
+		OrganizedPosSlices, OrganizedSizeSlices, OrganizedDirSlices, OrganizedVisSlices, OrganizedPropSlices
+	)
 end
 
 --[=[
-	Dispatches pre-packed stage chunks to `WorkerActors` (must run synchronized).
+	Dispatches pre-organized per-band entity slices, shadows, and sprites so each worker stages
+	and immediately jumps to rasterization without any serial sync or peer data transfer.
+	@param WorkerActors { Actor } -- Spawned worker actors.
+	@param CamOrBuf any -- Packed `CameraFrame` buffer or `CameraFrame` table.
+	@param ShadowSlices { buffer }? -- Optional per-worker pre-scattered shadow triangle slices.
+	@param ShadowBytes { number }? -- Optional per-worker shadow byte lengths.
+	@param BandStarts { number } -- Per-worker inclusive start scanlines.
+	@param BandEnds { number } -- Per-worker inclusive end scanlines.
+	@param ActiveWidth number -- Active logical frame width.
+	@param ActiveHeight number -- Active logical frame height.
+	@param SpriteSlice buffer -- Staged billboard sprite slice.
+	@param SpriteCount number -- Staged billboard sprite count.
+	@param FrameId number -- Monotonic frame identifier.
+	@param GatherElapsed number -- Pre-parallel cull + organize elapsed seconds.
 ]=]
-function RenderWorkerGateway.SendPackedStageChunks(
-	WorkerActors: { Actor }, DispatchedChunks: number, CamOrBuf: any, FrameId: number
-)
-	for i = 1, DispatchedChunks do
-		WorkerActors[i]:SendMessage(
-			"Stage Entities", i, CachedPosSlices[i], CachedSizeSlices[i], CachedDirSlices[i],
-			CachedVisSlices[i], CachedPropSlices[i], StageChunkCounts[i], CamOrBuf, FrameId
-		)
-	end
-end
-
---[=[
-	Dispatches pre-packed stage chunks with historical Y-band metadata for direct worker-to-worker scatter + raster.
-]=]
-function RenderWorkerGateway.SendMeshStageChunks(
-	WorkerActors: { Actor }, DispatchedChunks: number, CamBuf: buffer, BandMetaBuf: buffer,
-	ShadowSlices: { buffer }?, ShadowBytes: { number }?, BandStarts: { number }, BandEnds: { number },
-	SpriteSlice: buffer, SpriteCount: number, FrameId: number
+function RenderWorkerGateway.SendOrganizedBands(
+	WorkerActors: { Actor }, CamOrBuf: any, ShadowSlices: { buffer }?, ShadowBytes: { number }?,
+	BandStarts: { number }, BandEnds: { number }, ActiveWidth: number, ActiveHeight: number,
+	SpriteSlice: buffer, SpriteCount: number, FrameId: number, GatherElapsed: number
 )
 	const HasSprites = (SpriteCount > 0) :: boolean
-	for i = 1, DispatchedChunks do
+	for i, TargetActor: Actor in ipairs(WorkerActors) do
+		const StartY, EndY = BandStarts[i], BandEnds[i]
 		const SendSprites = (
-			HasSprites and QuadRendererHelper.HasBandOverlap(SpriteSlice, SpriteCount, BandStarts[i], BandEnds[i])
+			HasSprites and QuadRendererHelper.HasBandOverlap(SpriteSlice, SpriteCount, StartY, EndY)
 		) :: boolean
-		const ShadowBuf = if ShadowSlices ~= nil then ShadowSlices[i] else EmptySpriteSlice
-		const ShadowByteCount = if ShadowBytes ~= nil then ShadowBytes[i] else 0
-		WorkerActors[i]:SendMessage(
-			"Stage Entities", i, CachedPosSlices[i], CachedSizeSlices[i], CachedDirSlices[i],
-			CachedVisSlices[i], CachedPropSlices[i], StageChunkCounts[i], CamBuf, FrameId,
-			BandMetaBuf, DispatchedChunks, ShadowBuf, ShadowByteCount,
-			if SendSprites then SpriteSlice else EmptySpriteSlice, if SendSprites then SpriteCount else 0
+		TargetActor:SendMessage(
+			"Stage And Rasterize",
+			OrganizedPosSlices[i] or EmptyPayload, OrganizedSizeSlices[i] or EmptyPayload,
+			OrganizedDirSlices[i] or EmptyPayload, OrganizedVisSlices[i] or EmptyPayload,
+			OrganizedPropSlices[i] or EmptyPayload, OrganizedItemCounts[i] or 0,
+			CamOrBuf, FrameId, StartY, EndY, ActiveWidth, ActiveHeight, i,
+			if ShadowSlices ~= nil then ShadowSlices[i] else EmptyPayload,
+			if ShadowBytes ~= nil then ShadowBytes[i] else 0,
+			if SendSprites then SpriteSlice else EmptyPayload, if SendSprites then SpriteCount else 0,
+			if i == 1 then GatherElapsed else 0
 		)
 	end
 end
 
 --[=[
-	Partitions and dispatches front-to-back entity chunks directly from `Storage` to `WorkerActors`.
-]=]
-function RenderWorkerGateway.DispatchStageChunks(
-	WorkerActors: { Actor }, Storage: EcsTypes.EcsStorageTable, EntityCount: number,
-	Cam: RenderMath.CameraFrame, FrameId: number, SortedIds: buffer?, SubScratch: any?, WorkerWeights: { number }?
-): number
-	const Dispatched = RenderWorkerGateway.PackStageChunks(
-		#WorkerActors, Storage, EntityCount, SortedIds, SubScratch, WorkerWeights
-	) :: number
-	RenderWorkerGateway.SendPackedStageChunks(WorkerActors, Dispatched, Cam, FrameId)
-	return Dispatched
-end
-
---[=[
-	Dispatches per-worker triangle slices and Y-band sprite slices for tile rasterization.
+	Dispatches pre-staged per-worker triangle slices and Y-band sprite slices for tile rasterization.
+	@param WorkerActors { Actor } -- Spawned worker actors.
+	@param UntexSlices { buffer } -- Per-worker untextured triangle slices.
+	@param UntexBytes { number } -- Per-worker untextured byte counts.
+	@param TexSlices { buffer } -- Per-worker textured triangle slices.
+	@param TexBytes { number } -- Per-worker textured byte counts.
+	@param BandStarts { number } -- Per-worker inclusive start scanlines.
+	@param BandEnds { number } -- Per-worker inclusive end scanlines.
+	@param FrameId number -- Monotonic frame identifier.
+	@param ActiveWidth number -- Active logical frame width.
+	@param ActiveHeight number -- Active logical frame height.
+	@param SpriteSlice buffer? -- Optional staged billboard sprite slice.
+	@param SpriteCount number? -- Optional staged billboard sprite count.
 ]=]
 function RenderWorkerGateway.DispatchTileBands(
-	WorkerActors: { Actor },
-	UntexSlices: { buffer }, UntexBytes: { number }, TexSlices: { buffer }, TexBytes: { number },
+	WorkerActors: { Actor }, UntexSlices: { buffer }, UntexBytes: { number }, TexSlices: { buffer }, TexBytes: { number },
 	BandStarts: { number }, BandEnds: { number }, FrameId: number, ActiveWidth: number, ActiveHeight: number,
 	SpriteSlice: buffer?, SpriteCount: number?
 )
@@ -336,7 +306,7 @@ function RenderWorkerGateway.DispatchTileBands(
 		TargetActor:SendMessage(
 			"Execute Rendering", UntexSlices[i], UntexBytes[i], TexSlices[i], TexBytes[i],
 			FrameId, StartY, EndY, ActiveWidth, ActiveHeight, i,
-			if SendSprites then SpriteSlice else EmptySpriteSlice, if SendSprites then Count else 0
+			if SendSprites then SpriteSlice else EmptyPayload, if SendSprites then Count else 0
 		)
 	end
 end

@@ -8,12 +8,13 @@
 	`Shared.SubSystems.Night`. Everything follows `Lighting.ClockTime`.
 ]=]
 
+-- Configs --
 export type SkyStop = { Elevation: number, Color: Color3 }
 
 -- Tables --
 local NightConfig = {}
 
--- Switches --
+-- Runtime switches
 NightConfig.Enabled = true :: boolean
 
 -- true = the day light comes from where the sun really is, so shading and shadows move with ClockTime.
@@ -29,7 +30,7 @@ NightConfig.DayLengthSeconds = 100 :: number
 NightConfig.StartClockTime = 14 :: number
 
 -- Number of time-of-day keyframe slices used to precompute and interpolate planar shadows across 0..24h.
-NightConfig.ShadowPrecomputeSlices = 12 :: number
+NightConfig.ShadowPrecomputeSlices = 24 :: number
 
 -- Sun elevation (degrees) at which it counts as full night / full day, twilight is the blend between.
 NightConfig.FullNightSunElevation = -6 :: number

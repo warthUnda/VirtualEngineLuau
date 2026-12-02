@@ -2,11 +2,19 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class SkyOcclusion
+	Concentric-disc BVH raycaster measuring unobstructed sky fraction around a
+	target direction with a 2-slot spatial/revision cache.
+]=]
+
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+
+-- Libraries --
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const EntityBvh = require(
 	SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Culling"):WaitForChild("EntityBvh")
@@ -16,10 +24,11 @@ const CameraStore = require(
 	SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore")
 )
 
--- Settings --
+-- Configs --
 const NEAR_CLIP = RenderConfig.RenderNearClip :: number
 const FAR_CLIP = RenderConfig.RenderFarClip :: number
 const CACHE_SLOTS = 2 :: number
+const TOTAL_OFFSETS = 17 :: number
 const ORIGIN_EPS_SQ = 0.0625 :: number
 const DIR_DOT_MIN = 0.99985 :: number
 const REV_DRIFT_TTL = 0.1 :: number
@@ -32,22 +41,7 @@ export type RendererLike = {
 }
 
 -- Variables --
-const OffsetX = {} :: { number }
-const OffsetY = {} :: { number }
-local function addOffset(Radius: number, Angle: number)
-	table.insert(OffsetX, Radius * math.cos(Angle))
-	table.insert(OffsetY, Radius * math.sin(Angle))
-end
-addOffset(0, 0)
-for I = 0, 3 do
-	addOffset(0.5, I * math.pi / 2)
-end
-for I = 0, 3 do
-	addOffset(0.9, I * math.pi / 2 + math.pi / 4)
-end
-
-const TotalOffsets = #OffsetX :: number
-local ActiveSampleCount = TotalOffsets :: number
+local ActiveSampleCount = TOTAL_OFFSETS :: number
 local CurrentTree: EntityBvh.EntityBvh? = nil
 local CurrentStorage: Storage? = nil
 local CurrentEntityCount = 0 :: number
@@ -57,6 +51,9 @@ local LastRendererFrame = -1 :: number
 local OwnTree: EntityBvh.EntityBvh? = nil
 local NextCacheSlot = 1 :: number
 
+-- Tables --
+const OffsetX = {} :: { number }
+const OffsetY = {} :: { number }
 const CacheTree = table.create(CACHE_SLOTS) :: { EntityBvh.EntityBvh? }
 const CacheStorage = table.create(CACHE_SLOTS) :: { Storage? }
 const CacheRevision = table.create(CACHE_SLOTS, -2) :: { number }
@@ -69,17 +66,39 @@ const CacheResult = table.create(CACHE_SLOTS, 1) :: { number }
 
 local SkyOcclusion = {}
 
+-- Local Functions --
+local function AddOffset(Radius: number, Angle: number)
+	table.insert(OffsetX, Radius * math.cos(Angle))
+	table.insert(OffsetY, Radius * math.sin(Angle))
+end
+
+AddOffset(0, 0)
+for I = 0, 3 do
+	AddOffset(0.35, I * math.pi / 2)
+end
+for I = 0, 5 do
+	AddOffset(0.68, I * math.pi / 3 + math.pi / 6)
+end
+for I = 0, 5 do
+	AddOffset(0.95, I * math.pi / 3)
+end
+
 -- Functions --
+-- ============================================================================
+-- 1. SAMPLE BUDGET, SYNC & CLEAR-FRACTION QUERIES
+-- ============================================================================
 
 --[=[
-	Sets the number of disc rays cast per `GetClearFraction` query (`1..9`).
+	Sets the number of disc rays cast per `GetClearFraction` query (`1..17`).
+	@param Count number -- Requested sample count.
 ]=]
 function SkyOcclusion.SetSampleCount(Count: number)
-	ActiveSampleCount = math.clamp(math.floor(Count), 1, TotalOffsets)
+	ActiveSampleCount = math.clamp(math.floor(Count), 1, TOTAL_OFFSETS)
 end
 
 --[=[
-	Returns the active disc sample count (`1..9`).
+	Returns the active disc sample count (`1..17`).
+	@return number -- Active sample count.
 ]=]
 function SkyOcclusion.GetSampleCount(): number
 	return ActiveSampleCount
@@ -87,6 +106,9 @@ end
 
 --[=[
 	Synchronizes `SkyOcclusion` against `RendererInstance.CullBvh` (or an internal fallback BVH).
+	@param RendererInstance RendererLike -- Active renderer or mock state with `CullBvh` and `CurrentFrame`.
+	@param Storage Storage -- Active ECS storage table.
+	@param EntityCount number -- Active entity high-water count.
 ]=]
 function SkyOcclusion.Update(RendererInstance: RendererLike, Storage: Storage, EntityCount: number)
 	CurrentStorage = Storage
@@ -100,6 +122,9 @@ end
 
 --[=[
 	Returns the fraction (`0..1`) of disc rays toward `Direction` unobstructed by world geometry.
+	@param Direction Vector3 -- Target sky/light unit direction.
+	@param AngularRadius number -- Disc half-angle in radians.
+	@return number -- Clear ray fraction in `[0, 1]`.
 ]=]
 function SkyOcclusion.GetClearFraction(Direction: Vector3, AngularRadius: number): number
 	const Storage = CurrentStorage
@@ -116,7 +141,7 @@ function SkyOcclusion.GetClearFraction(Direction: Vector3, AngularRadius: number
 		const CamPos = if CamTable then CamTable.CameraCFrame.Position else Vector3.zero
 		Origin = vector.create(CamPos.X, CamPos.Y, CamPos.Z)
 	end
-	const Samples = math.clamp(ActiveSampleCount, 1, TotalOffsets) :: number
+	const Samples = math.clamp(ActiveSampleCount, 1, TOTAL_OFFSETS) :: number
 	const Rev = if Storage.MutationRevision ~= nil then Storage.MutationRevision else -1 :: number
 	const NowClock = os.clock() :: number
 
@@ -124,16 +149,17 @@ function SkyOcclusion.GetClearFraction(Direction: Vector3, AngularRadius: number
 	if TargetTree ~= nil then
 		for Slot = 1, CACHE_SLOTS do
 			if
-				CacheTree[Slot] == TargetTree
-				and CacheStorage[Slot] == Storage
-				and CacheSamples[Slot] == Samples
-				and math.abs(CacheRadius[Slot] - AngularRadius) < 1e-4
-				and ((Rev >= 0 and CacheRevision[Slot] == Rev) or (NowClock - CacheClock[Slot]) < REV_DRIFT_TTL)
+				CacheTree[Slot] ~= TargetTree
+				or CacheStorage[Slot] ~= Storage
+				or CacheSamples[Slot] ~= Samples
+				or not (math.abs(CacheRadius[Slot] - AngularRadius) < 1e-4)
+				or not ((Rev >= 0 and CacheRevision[Slot] == Rev) or (NowClock - CacheClock[Slot]) < REV_DRIFT_TTL)
 			then
-				const DeltaO = Origin - CacheOrigin[Slot]
-				if vector.dot(DeltaO, DeltaO) < ORIGIN_EPS_SQ and vector.dot(Dir, CacheDir[Slot]) > DIR_DOT_MIN then
-					return CacheResult[Slot]
-				end
+				continue
+			end
+			const DeltaO = Origin - CacheOrigin[Slot]
+			if vector.dot(DeltaO, DeltaO) < ORIGIN_EPS_SQ and vector.dot(Dir, CacheDir[Slot]) > DIR_DOT_MIN then
+				return CacheResult[Slot]
 			end
 		end
 	end

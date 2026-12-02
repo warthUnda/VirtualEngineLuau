@@ -8,18 +8,23 @@
 	tracking arrays for `Renderer.New`.
 ]=]
 
+-- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
 const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 
+-- Libraries --
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const CameraService = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraService"))
 const RenderingRep = require(RenderRoot:WaitForChild("RenderingRep"))
+const RasterInfoBuffer = require(RenderRoot:WaitForChild("Rasterizer"):WaitForChild("RasterInfoBuffer"))
 const VerticeFile = require(RenderRoot:WaitForChild("Geometry"):WaitForChild("Vertice"):WaitForChild("VerticeFile"))
 const QuadRenderer = require(RenderRoot:WaitForChild("QuadRenderer"))
 
+-- Configs --
 const DEFAULT_WIDTH = RenderConfig.RenderWidth :: number
 const DEFAULT_HEIGHT = RenderConfig.RenderHeight :: number
 const ACTOR_COUNT = RenderConfig.ActorCount :: number
@@ -34,16 +39,29 @@ const STAGED_TRIANGLE_CAPACITY = math.max(
 ) :: number
 const CLIP_SCRATCH_BYTES = (RenderConfig.MaxClipPolygonVertices * 24) :: number
 
+-- Tables --
 local RendererStateHelper = {}
+
+-- Functions --
+-- ============================================================================
+-- 1. RENDERER STATE ALLOCATION
+-- ============================================================================
 
 --[=[
 	Creates the mutable state table backing a `RenderObject`.
+	@param Opts { [string]: any } -- Resolved renderer options table.
+	@return { [string]: any } -- Preallocated mutable renderer state.
 ]=]
 function RendererStateHelper.CreateState(Opts: any): { [string]: any }
 	const HasExplicitSize = Opts.Width ~= nil or Opts.Height ~= nil
 	const MatchViewportAspect = if Opts.MatchViewportAspect ~= nil then Opts.MatchViewportAspect else not HasExplicitSize
 	const Width = math.clamp(math.floor((Opts.Width or DEFAULT_WIDTH) :: number), 1, DEFAULT_WIDTH) :: number
 	const Height = math.clamp(math.floor((Opts.Height or DEFAULT_HEIGHT) :: number), 1, DEFAULT_HEIGHT) :: number
+	const RawTargetFps = if Opts.TargetFps ~= nil
+		then Opts.TargetFps :: number
+		else RenderConfig.RenderTargetFPS :: number
+	const TargetFps = if RawTargetFps == RawTargetFps and RawTargetFps > 0 then RawTargetFps else 0 :: number
+	const MinFrameInterval = if TargetFps > 0 then 1 / TargetFps else 0 :: number
 	const StagedCap = STAGED_TRIANGLE_CAPACITY :: number
 	const MaxChunkSlots = ACTOR_COUNT + 1 :: number
 
@@ -54,11 +72,11 @@ function RendererStateHelper.CreateState(Opts: any): { [string]: any }
 	const RowWorkDiff = buffer.create((DEFAULT_HEIGHT + 1) * 4)
 	const RowToWorker = buffer.create(DEFAULT_HEIGHT)
 
-	const ChunkUntexTris, ChunkUntexBounds = {} :: { buffer }, {} :: { buffer }
+	const ChunkUntexTris: { buffer }, ChunkUntexBounds: { buffer } = {}, {}
 	const ChunkUntexCounts = table.create(MaxChunkSlots, 0) :: { number }
-	const ChunkTexTris, ChunkTexBounds = {} :: { buffer }, {} :: { buffer }
+	const ChunkTexTris: { buffer }, ChunkTexBounds: { buffer } = {}, {}
 	const ChunkTexCounts = table.create(MaxChunkSlots, 0) :: { number }
-	const WorkerUntexSlices, WorkerTexSlices = {} :: { buffer }, {} :: { buffer }
+	const WorkerUntexSlices: { buffer }, WorkerTexSlices: { buffer } = {}, {}
 	const WorkerUntexBytes = table.create(ACTOR_COUNT, 0) :: { number }
 	const WorkerTexBytes = table.create(ACTOR_COUNT, 0) :: { number }
 	const EmptyBuf = buffer.create(0)
@@ -121,6 +139,9 @@ function RendererStateHelper.CreateState(Opts: any): { [string]: any }
 		PreStagedShadowDone = false,
 		PreStagedShadowCount = 0,
 		FrameInFlight = false,
+		TargetFps = TargetFps,
+		MinFrameInterval = MinFrameInterval,
+		NextRenderClock = 0,
 		LastDispatchClock = 0,
 		LastGatherCpuTime = 0,
 		MaxStageCpuTime = 0,
@@ -194,6 +215,7 @@ function RendererStateHelper.CreateState(Opts: any): { [string]: any }
 		RowWorkDiff = RowWorkDiff,
 		CumulativeWork = buffer.create(DEFAULT_HEIGHT * 4),
 		RowToWorker = RowToWorker,
+		RasterInfo = RasterInfoBuffer.Create(DEFAULT_HEIGHT),
 		PixelBuffer = nil,
 		ZBuffer = nil,
 		SyncFrameBufferBytes = 0,
@@ -215,6 +237,29 @@ function RendererStateHelper.CreateState(Opts: any): { [string]: any }
 		QuadRenderer = QuadRenderer.New(),
 		OnFrameComplete = nil,
 	}
+end
+
+--[=[
+	Evaluates the phase-locked render cadence accumulator and advances `Self.NextRenderClock`
+	when a frame is due, preventing catch-up bursts after long frame hitches.
+	@param Self any -- Renderer instance state containing `MinFrameInterval` and `NextRenderClock`.
+	@param NowClock number -- Monotonic timestamp in seconds (`os.clock()`).
+	@return boolean -- True when the renderer should draw on this tick.
+]=]
+function RendererStateHelper.ShouldRenderFrame(Self: any, NowClock: number): boolean
+	const MinInterval = Self.MinFrameInterval :: number
+	if MinInterval <= 0 then
+		return true
+	end
+	const NextDue = Self.NextRenderClock :: number
+	if NowClock < NextDue then
+		return false
+	end
+	const AdvancedDue = NextDue + MinInterval :: number
+	Self.NextRenderClock = if NextDue <= 0 or AdvancedDue <= NowClock
+		then NowClock + MinInterval
+		else AdvancedDue
+	return true
 end
 
 return RendererStateHelper

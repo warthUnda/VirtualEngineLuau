@@ -10,14 +10,19 @@
 	Wedges, and Cylinders.
 ]=]
 
+-- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+
+-- Libraries --
 const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
 const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 
+-- Configs --
 const COMPONENT_STRIDE = EcsConfigs.PositionStride :: number
 const DIRECTION_STRIDE = EcsConfigs.DirectionStride :: number
 const VISUAL_STRIDE = EcsConfigs.VisualStride :: number
@@ -42,6 +47,7 @@ export type ReceiverState = {
 	ServerIdByClientSlot: buffer,
 }
 
+-- Tables --
 local ReplicationCodec = {
 	HeaderBytes = HEADER_BYTES,
 	MaxRecordBytes = MAX_RECORD_BYTES,
@@ -49,6 +55,28 @@ local ReplicationCodec = {
 	MaskFullSpawn = 0x1F,
 }
 
+-- Local Functions --
+local function RecordBodySize(Mask: number): number
+	return (if bit32.band(Mask, MASK_POS) ~= 0 then 12 else 0)
+		+ (if bit32.band(Mask, MASK_SIZE) ~= 0 then 12 else 0)
+		+ (if bit32.band(Mask, MASK_BASIS) ~= 0 then 24 else 0)
+		+ (if bit32.band(Mask, MASK_VISUAL) ~= 0 then 4 else 0)
+		+ (if bit32.band(Mask, MASK_SETTINGS) ~= 0 then 4 else 0)
+end
+
+-- Functions --
+-- ============================================================================
+-- 1. RECEIVER STATE & BINARY PACKET ENCODING
+-- ============================================================================
+
+--[=[
+	Creates an isolated client receiver mapping table between server entity IDs
+	and local contiguous ECS slots.
+
+	@param Storage EcsTypes.EcsStorageTable -- Target client ECS storage.
+	@param LocalUserId number -- Local player UserId (`0` in headless tests).
+	@return ReceiverState -- Initialized replication receiver state.
+]=]
 function ReplicationCodec.CreateReceiverState(
 	Storage: EcsTypes.EcsStorageTable,
 	LocalUserId: number
@@ -66,12 +94,30 @@ function ReplicationCodec.CreateReceiverState(
 	}
 end
 
+--[=[
+	Writes a 3-byte entity despawn record into `DstBuf` at `WriteOffset`.
+
+	@param DstBuf buffer -- Destination packet scratch buffer.
+	@param WriteOffset number -- Byte write cursor.
+	@param ServerEntityId number -- 1-based server entity ID.
+	@return number -- Updated byte write cursor.
+]=]
 function ReplicationCodec.WriteDespawnRecord(DstBuf: buffer, WriteOffset: number, ServerEntityId: number): number
 	buffer.writeu16(DstBuf, WriteOffset, ServerEntityId)
 	buffer.writeu8(DstBuf, WriteOffset + 2, MASK_DESPAWN)
 	return WriteOffset + 3
 end
 
+--[=[
+	Encodes masked ECS component deltas for `ServerEntityId` into `DstBuf` at `WriteOffset`.
+
+	@param DstBuf buffer -- Destination packet scratch buffer.
+	@param WriteOffset number -- Byte write cursor.
+	@param Storage EcsTypes.EcsStorageTable -- Source server ECS storage.
+	@param ServerEntityId number -- 1-based server entity ID.
+	@param Mask number -- Component dirty bitmask (`0x01..0x1F`).
+	@return number -- Updated byte write cursor.
+]=]
 function ReplicationCodec.WriteEntityRecord(
 	DstBuf: buffer,
 	WriteOffset: number,
@@ -122,6 +168,16 @@ function ReplicationCodec.WriteEntityRecord(
 	return Cursor
 end
 
+--[=[
+	Writes the 8-byte packet header into `ScratchPayload` and slices an exact-length network `buffer`.
+
+	@param ScratchPayload buffer -- Reusable packet scratch buffer.
+	@param TotalBytes number -- Total active packet byte length.
+	@param PackedCount number -- Number of entity records packed in the payload.
+	@param ServerEntityCount number -- Server entity high-water mark.
+	@param ReplicationTick number -- Monotonic replication tick ID.
+	@return buffer -- Exact-sized packet buffer ready for `RemoteEvent` dispatch.
+]=]
 function ReplicationCodec.FinalizePacket(
 	ScratchPayload: buffer,
 	TotalBytes: number,
@@ -137,14 +193,17 @@ function ReplicationCodec.FinalizePacket(
 	return Packet
 end
 
-local function recordBodySize(Mask: number): number
-	return (if bit32.band(Mask, MASK_POS) ~= 0 then 12 else 0)
-		+ (if bit32.band(Mask, MASK_SIZE) ~= 0 then 12 else 0)
-		+ (if bit32.band(Mask, MASK_BASIS) ~= 0 then 24 else 0)
-		+ (if bit32.band(Mask, MASK_VISUAL) ~= 0 then 4 else 0)
-		+ (if bit32.band(Mask, MASK_SETTINGS) ~= 0 then 4 else 0)
-end
+-- ============================================================================
+-- 2. BINARY PACKET DECODING
+-- ============================================================================
 
+--[=[
+	Validates and decodes a binary entity delta `Payload` into `State.Storage`.
+
+	@param State ReceiverState -- Client receiver slot mapping state.
+	@param Payload buffer -- Received binary delta packet.
+	@return number -- Number of entity records applied.
+]=]
 function ReplicationCodec.DecodePacketIntoStorage(State: ReceiverState, Payload: buffer): number
 	if typeof(Payload) ~= "buffer" then
 		return 0
@@ -180,20 +239,21 @@ function ReplicationCodec.DecodePacketIntoStorage(State: ReceiverState, Payload:
 		ReadOffset += 3
 
 		if Mask == MASK_DESPAWN then
-			if ServerId > 0 and ServerId <= MaxEntities then
-				const FreedSlot = buffer.readu32(ClientSlotByServerId, ServerId * 4) :: number
-				if FreedSlot > 0 then
-					buffer.writeu32(ClientSlotByServerId, ServerId * 4, 0)
-					buffer.writeu32(ServerIdByClientSlot, FreedSlot * 4, 0)
-					ComponentLibrary.SetOopId(0, FreedSlot, Storage)
-					SettingsComponent.FreeEntity(FreedSlot, Storage)
-					AppliedCount += 1
-				end
+			if ServerId <= 0 or ServerId > MaxEntities then
+				continue
+			end
+			const FreedSlot = buffer.readu32(ClientSlotByServerId, ServerId * 4) :: number
+			if FreedSlot > 0 then
+				buffer.writeu32(ClientSlotByServerId, ServerId * 4, 0)
+				buffer.writeu32(ServerIdByClientSlot, FreedSlot * 4, 0)
+				ComponentLibrary.SetOopId(0, FreedSlot, Storage)
+				SettingsComponent.FreeEntity(FreedSlot, Storage)
+				AppliedCount += 1
 			end
 			continue
 		end
 
-		const NeededBytes = recordBodySize(Mask) :: number
+		const NeededBytes = RecordBodySize(Mask) :: number
 		if ReadOffset + NeededBytes > PayloadLen then
 			break
 		end
@@ -241,6 +301,9 @@ function ReplicationCodec.DecodePacketIntoStorage(State: ReceiverState, Payload:
 			buffer.writef32(LocalDir, DirOff + 24, LX)
 			buffer.writef32(LocalDir, DirOff + 28, LY)
 			buffer.writef32(LocalDir, DirOff + 32, LZ)
+			SettingsComponent.SetIsAabb(
+				TargetSlot, LocalSet, SettingsComponent.IsIdentityBasis(RX, RY, RZ, UX, UY, UZ, LX, LY, LZ)
+			)
 		end
 		if bit32.band(Mask, MASK_VISUAL) ~= 0 then
 			buffer.copy(LocalVis, ZeroIdx * VISUAL_STRIDE, Payload, ReadOffset, VISUAL_STRIDE)
@@ -253,14 +316,14 @@ function ReplicationCodec.DecodePacketIntoStorage(State: ReceiverState, Payload:
 
 			const ReplicatedSet = buffer.readu32(LocalSet, SetOff) :: number
 			const ReplicatedOopId = ComponentLibrary.GetOopId(TargetSlot, Storage) :: number
-			if ReplicatedOopId > 0 and BoundLinker ~= nil then
-				const LinkedObj = BoundLinker.OopList[ReplicatedOopId]
-				if type(LinkedObj) == "table" then
-					BoundLinker:SetOopObjectAtId(ReplicatedOopId, LinkedObj, TargetSlot, Storage)
-					if LocalUserId ~= 0 and LinkedObj.UserId == LocalUserId then
-						buffer.writeu32(LocalSet, SetOff, bit32.band(ReplicatedSet, NOT_SHOULD_RENDER))
-					end
-				end
+			const LinkedObj = if ReplicatedOopId > 0 and BoundLinker ~= nil
+				then BoundLinker.OopList[ReplicatedOopId]
+				else nil
+			if type(LinkedObj) == "table" then
+				BoundLinker:SetOopObjectAtId(ReplicatedOopId, LinkedObj, TargetSlot, Storage)
+			end
+			if type(LinkedObj) == "table" and LocalUserId ~= 0 and LinkedObj.UserId == LocalUserId then
+				buffer.writeu32(LocalSet, SetOff, bit32.band(ReplicatedSet, NOT_SHOULD_RENDER))
 			end
 		end
 

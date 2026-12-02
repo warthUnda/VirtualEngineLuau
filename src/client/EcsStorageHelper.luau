@@ -2,21 +2,29 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class EcsStorageHelper
+	Client ECS part-layout classification, `Vector3` transform buffer packing,
+	two-tier hot/sleep moving-part tracking, and texture resolution helpers.
+]=]
+
 -- Services --
 const CollectionService = game:GetService("CollectionService") :: CollectionService
 const Players = game:GetService("Players") :: Players
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+const RenderFolder = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
+
+-- Libraries --
 const EcsConfigs = require(SharedFolder:WaitForChild("Configs"):WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
-const RenderFolder = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const VerticeFile = require(RenderFolder:WaitForChild("Geometry"):WaitForChild("Vertice"):WaitForChild("VerticeFile"))
 const TextureTable = require(RenderFolder:WaitForChild("Texture"):WaitForChild("TextureTable"))
 
--- Settings --
+-- Configs --
 const MAX_ENTITIES = EcsConfigs.MaxEntities :: number
 const PLANE_TAG = EcsConfigs.PlaneCollectionTag :: string
 const POSITION_STRIDE, DIRECTION_STRIDE = EcsConfigs.PositionStride :: number, EcsConfigs.DirectionStride :: number
@@ -29,6 +37,8 @@ const DEG_TO_RAD = (math.pi / 180) :: number
 
 -- Variables --
 local HotCount, SleepCount, SleepCursor, SleepTick = 0 :: number, 0 :: number, 1 :: number, 0 :: number
+
+-- Tables --
 const MovingTierById = table.create(MAX_ENTITIES, 0) :: { number }
 const MovingSlotById = table.create(MAX_ENTITIES, 0) :: { number }
 const HotParts, HotIds, HotBasis = {} :: { BasePart }, {} :: { number }, {} :: { number }
@@ -38,9 +48,8 @@ const SleepLastPos, SleepLastOri = {} :: { Vector3 }, {} :: { Vector3 }
 
 local EcsStorageHelper = {}
 
--- Functions --
-
-local function pushHot(Part: BasePart, Id: number, Basis: number, Pos: Vector3, Ori: Vector3)
+-- Local Functions --
+local function PushHot(Part: BasePart, Id: number, Basis: number, Pos: Vector3, Ori: Vector3)
 	const Next = HotCount + 1 :: number
 	HotCount = Next
 	HotParts[Next], HotIds[Next], HotBasis[Next] = Part, Id, Basis
@@ -48,7 +57,7 @@ local function pushHot(Part: BasePart, Id: number, Basis: number, Pos: Vector3, 
 	MovingTierById[Id], MovingSlotById[Id] = 1, Next
 end
 
-local function removeHotAt(Slot: number)
+local function RemoveHotAt(Slot: number)
 	const RemovedId, Last = HotIds[Slot] :: number, HotCount :: number
 	if Slot < Last then
 		const TailId = HotIds[Last] :: number
@@ -61,7 +70,7 @@ local function removeHotAt(Slot: number)
 	MovingTierById[RemovedId], MovingSlotById[RemovedId] = 0, 0
 end
 
-local function pushSleep(Part: BasePart, Id: number, Basis: number, Pos: Vector3, Ori: Vector3)
+local function PushSleep(Part: BasePart, Id: number, Basis: number, Pos: Vector3, Ori: Vector3)
 	const Next = SleepCount + 1 :: number
 	SleepCount = Next
 	SleepParts[Next], SleepIds[Next], SleepBasis[Next] = Part, Id, Basis
@@ -69,7 +78,7 @@ local function pushSleep(Part: BasePart, Id: number, Basis: number, Pos: Vector3
 	MovingTierById[Id], MovingSlotById[Id] = 2, Next
 end
 
-local function removeSleepAt(Slot: number)
+local function RemoveSleepAt(Slot: number)
 	const RemovedId, Last = SleepIds[Slot] :: number, SleepCount :: number
 	if Slot < Last then
 		const TailId = SleepIds[Last] :: number
@@ -82,8 +91,16 @@ local function removeSleepAt(Slot: number)
 	MovingTierById[RemovedId], MovingSlotById[RemovedId] = 0, 0
 end
 
+-- Functions --
+-- ============================================================================
+-- 1. SHAPE, TRANSFORM & TEXTURE RESOLUTION
+-- ============================================================================
+
 --[=[
 	Returns whether `TargetInstance` belongs to a player character model.
+
+	@param TargetInstance Instance -- Candidate instance.
+	@return boolean -- True when part of a player character.
 ]=]
 function EcsStorageHelper.IsCharacterDescendant(TargetInstance: Instance): boolean
 	for _, PlayerObj: Player in ipairs(Players:GetPlayers()) do
@@ -98,6 +115,9 @@ end
 
 --[=[
 	Resolves `(ShapeId, Size, BasisMode, Position, Orientation)` for a `BasePart` without `CFrame` allocations.
+
+	@param Part BasePart -- Target workspace part.
+	@return (number, Vector3, number, Vector3, Vector3) -- `(ShapeId, Size, BasisMode, Position, Orientation)`.
 ]=]
 function EcsStorageHelper.GetShapeLayout(Part: BasePart): (number, Vector3, number, Vector3, Vector3)
 	const Size, Pos, Ori = Part.Size, Part.Position, Part.Orientation
@@ -136,9 +156,18 @@ end
 
 --[=[
 	Writes position, orientation, and shape-transformed basis vectors directly from native `Vector3`s.
+
+	@param PosBuf buffer -- Target position component buffer.
+	@param OriBuf buffer -- Target orientation component buffer.
+	@param DirBuf buffer -- Target direction basis buffer.
+	@param Id number -- 1-based entity ID.
+	@param Pos Vector3 -- World position.
+	@param Ori Vector3 -- Euler orientation in degrees.
+	@param BasisMode number -- Basis adjustment mode (`BASIS_NORMAL`, `BASIS_WEDGE`, or `BASIS_CYLINDER`).
+	@param SetBuf buffer? -- Optional settings buffer to update `IsAabb` bit `6`.
 ]=]
 function EcsStorageHelper.WriteTransformBuffers(
-	PosBuf: buffer, OriBuf: buffer, DirBuf: buffer, Id: number, Pos: Vector3, Ori: Vector3, BasisMode: number
+	PosBuf: buffer, OriBuf: buffer, DirBuf: buffer, Id: number, Pos: Vector3, Ori: Vector3, BasisMode: number, SetBuf: buffer?
 )
 	const CompOff, DirOff = (Id - 1) * POSITION_STRIDE, (Id - 1) * DIRECTION_STRIDE
 	buffer.writef32(PosBuf, CompOff, Pos.X); buffer.writef32(PosBuf, CompOff + 4, Pos.Y); buffer.writef32(PosBuf, CompOff + 8, Pos.Z)
@@ -154,48 +183,61 @@ function EcsStorageHelper.WriteTransformBuffers(
 		LX, LY, LZ = -SY * CX, SX, -CY * CX
 	end
 
-	if BasisMode == BASIS_NORMAL then
-		buffer.writef32(DirBuf, DirOff, RX); buffer.writef32(DirBuf, DirOff + 4, RY); buffer.writef32(DirBuf, DirOff + 8, RZ)
-		buffer.writef32(DirBuf, DirOff + 12, UX); buffer.writef32(DirBuf, DirOff + 16, UY); buffer.writef32(DirBuf, DirOff + 20, UZ)
-		buffer.writef32(DirBuf, DirOff + 24, LX); buffer.writef32(DirBuf, DirOff + 28, LY); buffer.writef32(DirBuf, DirOff + 32, LZ)
-	elseif BasisMode == BASIS_WEDGE then
-		buffer.writef32(DirBuf, DirOff, -RX); buffer.writef32(DirBuf, DirOff + 4, -RY); buffer.writef32(DirBuf, DirOff + 8, -RZ)
-		buffer.writef32(DirBuf, DirOff + 12, UX); buffer.writef32(DirBuf, DirOff + 16, UY); buffer.writef32(DirBuf, DirOff + 20, UZ)
-		buffer.writef32(DirBuf, DirOff + 24, -LX); buffer.writef32(DirBuf, DirOff + 28, -LY); buffer.writef32(DirBuf, DirOff + 32, -LZ)
-	else
-		buffer.writef32(DirBuf, DirOff, UX); buffer.writef32(DirBuf, DirOff + 4, UY); buffer.writef32(DirBuf, DirOff + 8, UZ)
-		buffer.writef32(DirBuf, DirOff + 12, RX); buffer.writef32(DirBuf, DirOff + 16, RY); buffer.writef32(DirBuf, DirOff + 20, RZ)
-		buffer.writef32(DirBuf, DirOff + 24, -LX); buffer.writef32(DirBuf, DirOff + 28, -LY); buffer.writef32(DirBuf, DirOff + 32, -LZ)
+	if BasisMode == BASIS_WEDGE then
+		RX, RY, RZ, LX, LY, LZ = -RX, -RY, -RZ, -LX, -LY, -LZ
+	elseif BasisMode ~= BASIS_NORMAL then
+		RX, RY, RZ, UX, UY, UZ, LX, LY, LZ = UX, UY, UZ, RX, RY, RZ, -LX, -LY, -LZ
+	end
+	buffer.writef32(DirBuf, DirOff, RX); buffer.writef32(DirBuf, DirOff + 4, RY); buffer.writef32(DirBuf, DirOff + 8, RZ)
+	buffer.writef32(DirBuf, DirOff + 12, UX); buffer.writef32(DirBuf, DirOff + 16, UY); buffer.writef32(DirBuf, DirOff + 20, UZ)
+	buffer.writef32(DirBuf, DirOff + 24, LX); buffer.writef32(DirBuf, DirOff + 28, LY); buffer.writef32(DirBuf, DirOff + 32, LZ)
+	if SetBuf ~= nil then
+		SettingsComponent.SetIsAabb(Id, SetBuf, SettingsComponent.IsIdentityBasis(RX, RY, RZ, UX, UY, UZ, LX, LY, LZ))
 	end
 end
 
+-- ============================================================================
+-- 2. TWO-TIER MOVING-PART TRACKING & TEXTURE RESOLUTION
+-- ============================================================================
+
 --[=[
 	Registers an unanchored part into the two-tier (`Hot` / `Sleep`) `Vector3` transform tracker.
+
+	@param Part BasePart -- Unanchored workspace part.
+	@param Id number -- 1-based entity ID.
+	@param BasisMode number -- Basis adjustment mode.
+	@param InitialPos Vector3 -- Initial part position.
+	@param InitialOri Vector3 -- Initial part orientation.
+	@param AllowInitialSleep boolean -- Whether grounded parts may start in `Sleep`.
 ]=]
 function EcsStorageHelper.TrackMovingPart(
 	Part: BasePart, Id: number, BasisMode: number, InitialPos: Vector3, InitialOri: Vector3, AllowInitialSleep: boolean
 )
 	if AllowInitialSleep and Part:IsGrounded() then
-		pushSleep(Part, Id, BasisMode, InitialPos, InitialOri)
+		PushSleep(Part, Id, BasisMode, InitialPos, InitialOri)
 	else
-		pushHot(Part, Id, BasisMode, InitialPos, InitialOri)
+		PushHot(Part, Id, BasisMode, InitialPos, InitialOri)
 	end
 end
 
 --[=[
 	Removes an entity slot from `Hot` or `Sleep` moving-part tracking in $O(1)$ time.
+
+	@param Id number -- 1-based entity ID.
 ]=]
 function EcsStorageHelper.UntrackMovingPart(Id: number)
 	const Tier = MovingTierById[Id] :: number
 	if Tier == 1 then
-		removeHotAt(MovingSlotById[Id])
+		RemoveHotAt(MovingSlotById[Id])
 	elseif Tier == 2 then
-		removeSleepAt(MovingSlotById[Id])
+		RemoveSleepAt(MovingSlotById[Id])
 	end
 end
 
 --[=[
 	Resets all moving-part tracking arrays up to `PrevEntityCount`.
+
+	@param PrevEntityCount number -- Previous high-water entity count.
 ]=]
 function EcsStorageHelper.ClearMovingParts(PrevEntityCount: number)
 	table.clear(HotParts); table.clear(HotLastPos); table.clear(HotLastOri)
@@ -208,9 +250,11 @@ end
 
 --[=[
 	Steps the two-tier `Vector3` tracker without `CFrame` userdata or per-frame `Parent` polling.
+
+	@param Storage EcsTypes.EcsStorageTable -- Target ECS storage table.
 ]=]
 function EcsStorageHelper.StepMovingParts(Storage: EcsTypes.EcsStorageTable)
-	const PosBuf, OriBuf, DirBuf = Storage.Position, Storage.Orientation, Storage.Direction
+	const PosBuf, OriBuf, DirBuf, SetBuf = Storage.Position, Storage.Orientation, Storage.Direction, Storage.Settings
 	const PreHotSleepCount = SleepCount :: number
 	for Slot = HotCount, 1, -1 do
 		const Part = HotParts[Slot]
@@ -220,21 +264,22 @@ function EcsStorageHelper.StepMovingParts(Storage: EcsTypes.EcsStorageTable)
 			const Id = HotIds[Slot] :: number
 			HotLastPos[Slot], HotLastOri[Slot], HotIdleFrames[Slot] = Pos, Ori, 0
 			if OriChanged then
-				EcsStorageHelper.WriteTransformBuffers(PosBuf, OriBuf, DirBuf, Id, Pos, Ori, HotBasis[Slot])
+				EcsStorageHelper.WriteTransformBuffers(PosBuf, OriBuf, DirBuf, Id, Pos, Ori, HotBasis[Slot], SetBuf)
 			else
 				const CompOff = (Id - 1) * POSITION_STRIDE :: number
 				buffer.writef32(PosBuf, CompOff, Pos.X); buffer.writef32(PosBuf, CompOff + 4, Pos.Y); buffer.writef32(PosBuf, CompOff + 8, Pos.Z)
 			end
 			SettingsComponent.MarkDirty(Id, Storage)
+			continue
+		end
+
+		const NextIdle = HotIdleFrames[Slot] + 1 :: number
+		if NextIdle >= HOT_SLEEP_THRESHOLD then
+			const Id, Basis = HotIds[Slot], HotBasis[Slot]
+			RemoveHotAt(Slot)
+			PushSleep(Part, Id, Basis, Pos, Ori)
 		else
-			const NextIdle = HotIdleFrames[Slot] + 1 :: number
-			if NextIdle >= HOT_SLEEP_THRESHOLD then
-				const Id, Basis = HotIds[Slot], HotBasis[Slot]
-				removeHotAt(Slot)
-				pushSleep(Part, Id, Basis, Pos, Ori)
-			else
-				HotIdleFrames[Slot] = NextIdle
-			end
+			HotIdleFrames[Slot] = NextIdle
 		end
 	end
 
@@ -253,25 +298,29 @@ function EcsStorageHelper.StepMovingParts(Storage: EcsTypes.EcsStorageTable)
 		const PosChanged = (Pos ~= SleepLastPos[Slot]) :: boolean
 		const Ori = if PosChanged or CheckOri then Part.Orientation else SleepLastOri[Slot]
 		const OriChanged = (Ori ~= SleepLastOri[Slot]) :: boolean
-		if PosChanged or OriChanged then
-			const Id, Basis = SleepIds[Slot], SleepBasis[Slot]
-			removeSleepAt(Slot)
-			if OriChanged then
-				EcsStorageHelper.WriteTransformBuffers(PosBuf, OriBuf, DirBuf, Id, Pos, Ori, Basis)
-			else
-				const CompOff = (Id - 1) * POSITION_STRIDE :: number
-				buffer.writef32(PosBuf, CompOff, Pos.X); buffer.writef32(PosBuf, CompOff + 4, Pos.Y); buffer.writef32(PosBuf, CompOff + 8, Pos.Z)
-			end
-			SettingsComponent.MarkDirty(Id, Storage)
-			pushHot(Part, Id, Basis, Pos, Ori)
-		else
+		if not PosChanged and not OriChanged then
 			SleepCursor = Slot + 1
+			continue
 		end
+
+		const Id, Basis = SleepIds[Slot], SleepBasis[Slot]
+		RemoveSleepAt(Slot)
+		if OriChanged then
+			EcsStorageHelper.WriteTransformBuffers(PosBuf, OriBuf, DirBuf, Id, Pos, Ori, Basis, SetBuf)
+		else
+			const CompOff = (Id - 1) * POSITION_STRIDE :: number
+			buffer.writef32(PosBuf, CompOff, Pos.X); buffer.writef32(PosBuf, CompOff + 4, Pos.Y); buffer.writef32(PosBuf, CompOff + 8, Pos.Z)
+		end
+		SettingsComponent.MarkDirty(Id, Storage)
+		PushHot(Part, Id, Basis, Pos, Ori)
 	end
 end
 
 --[=[
 	Resolves the 1-based renderer texture ID (`0` = untextured) for a `BasePart`.
+
+	@param Part BasePart -- Target workspace part.
+	@return number -- Texture ID (`0` when untextured).
 ]=]
 function EcsStorageHelper.ResolvePartTextureId(Part: BasePart): number
 	const TextureIdAttr = Part:GetAttribute("TextureId")

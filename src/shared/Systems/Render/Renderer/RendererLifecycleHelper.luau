@@ -32,6 +32,7 @@ const Texture = require(RenderRoot:WaitForChild("Texture"))
 const RenderEntityStageHelper =
 	require(GeometryFolder:WaitForChild("RenderStage"):WaitForChild("RenderEntityStageHelper"))
 const RenderWorkerGateway = require(RasterizerFolder:WaitForChild("RenderWorkerGateway"))
+const RasterInfoBuffer = require(RasterizerFolder:WaitForChild("RasterInfoBuffer"))
 const WorkerPartitionHelper = require(RasterizerFolder:WaitForChild("WorkerPartitionHelper"))
 const QuadRenderer = require(RenderRoot:WaitForChild("QuadRenderer"))
 const Renderer = require(script.Parent)
@@ -48,6 +49,7 @@ export type RenderOptions = {
 	GuiName: string?,
 	Storage: EcsTypes.EcsStorageTable?,
 	MatchViewportAspect: boolean?,
+	TargetFps: number?,
 	Camera: CameraService.CameraObject?,
 	ResolutionScaleProvider: (() -> number)?,
 	OnControllerFeedback: ((RenderCpuSeconds: number) -> ())?,
@@ -73,6 +75,9 @@ export type RenderObject = {
 	EditableImage: EditableImage?,
 	Initialized: boolean,
 	FrameInFlight: boolean,
+	TargetFps: number,
+	MinFrameInterval: number,
+	NextRenderClock: number,
 	CurrentFrame: number,
 	ActiveFrameWidth: number,
 	ActiveFrameHeight: number,
@@ -92,6 +97,7 @@ export type RenderObject = {
 	StageScratch: RenderEntityStageHelper.StageScratch,
 	StageOutput: RenderEntityStageHelper.StageOutput,
 	RowWorkDiff: buffer,
+	RasterInfo: RasterInfoBuffer.InfoBuffer,
 	PixelBuffer: buffer?,
 	ZBuffer: buffer?,
 	SyncBandInput: TileRasterizerMath.BandRenderInput,
@@ -147,37 +153,30 @@ function RendererLifecycleHelper.Init(self: RenderObject, TargetParent: Instance
 	self.WorkerActors, self.WorkerFolder, self.WorkerConnections = RenderWorkerGateway.InitializeWorkers(
 		ShouldBindWorkers,
 		function(
-			ChunkIdx,
 			FrameId,
-			UntexTris,
-			UntexBounds,
-			UntexCount,
-			TexTris,
-			TexBounds,
-			TexCount,
-			ChunkRowDiff,
+			WorkerCpuTime,
+			UploadCpuTime,
+			WorkerIdx,
+			BandStartY,
+			BandEndY,
+			BandInfoSlice,
 			StageElapsed,
-			MinRow,
-			MaxRow
+			TriCount,
+			GatherElapsed
 		)
-			RendererCallbackHelper.OnStageChunkReturned(
+			RendererCallbackHelper.OnBandReturned(
 				self,
-				ChunkIdx,
 				FrameId,
-				UntexTris,
-				UntexBounds,
-				UntexCount,
-				TexTris,
-				TexBounds,
-				TexCount,
-				ChunkRowDiff,
+				WorkerCpuTime,
+				UploadCpuTime,
+				WorkerIdx,
+				BandStartY,
+				BandEndY,
+				BandInfoSlice,
 				StageElapsed,
-				MinRow,
-				MaxRow
+				TriCount,
+				GatherElapsed
 			)
-		end,
-		function(FrameId, WorkerCpuTime, UploadCpuTime, WorkerIdx)
-			RendererCallbackHelper.OnBandReturned(self, FrameId, WorkerCpuTime, UploadCpuTime, WorkerIdx)
 		end,
 		function(): (number, EditableImage?)
 			return self.CurrentFrame, self.EditableImage
@@ -203,7 +202,7 @@ end
 	@param self RenderObject -- Renderer instance.
 ]=]
 function RendererLifecycleHelper.Destroy(self: RenderObject)
-	self.Initialized, self.FrameInFlight = false, false
+	self.Initialized, self.FrameInFlight, self.NextRenderClock = false, false, 0
 	if #self.WorkerActors > 0 then
 		RenderWorkerGateway.BroadcastTargetImage(self.WorkerActors, nil)
 	end

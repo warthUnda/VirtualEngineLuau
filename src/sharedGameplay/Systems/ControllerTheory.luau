@@ -22,7 +22,14 @@ const ResourceController = ControllerTheorySystem.ResourceController
 const RenderingRep = ControllerTheorySystem.RenderingRep
 const AtmosphereShadowRep = ControllerTheorySystem.AtmosphereShadowRep
 
+-- Configs --
 export type ControllerSingletonState = typeof(ControllerTheorySystem.State)
+
+-- Variables --
+local LastAppliedTargetFps = ControllerTheoryConfig.ControllerTargetFPS :: number
+local LastAppliedTargetFrameTime = ControllerTheoryConfig.ControllerTargetFrameTime :: number
+local LastAppliedHeadroomMs = ControllerTheoryConfig.ControllerHeadroomMs :: number
+local LastAppliedReserveMs = ControllerTheoryConfig.ControllerFreeTimeReserve :: number
 
 -- Tables --
 -- the config table is the facade: assign its variables from a script, then call Apply()
@@ -161,6 +168,34 @@ function ControllerTheory.ReportRendererFeedback(ElapsedSeconds: number)
 end
 
 --[=[
+	Returns whether adaptive worker-entity projection/chunking budgeting is enabled.
+
+	@return boolean -- True when enabled.
+]=]
+function ControllerTheory.IsWorkerEntitiesEnabled(): boolean
+	return RenderingRep.IsWorkerEntitiesEnabled()
+end
+
+--[=[
+	Toggles adaptive worker-entity projection/chunking budgeting on `RenderingRep`.
+
+	@param Enabled boolean -- Desired enabled state.
+]=]
+function ControllerTheory.SetWorkerEntitiesEnabled(Enabled: boolean)
+	RenderingRep.SetWorkerEntitiesEnabled(Enabled)
+end
+
+--[=[
+	Maps renderer score `1..100` to `(MaxEntitiesPerWorker, SubPixelCullPixels, StageFarClip)`.
+
+	@param ScoreOverride number? -- Optional score override in `1..100`.
+	@return (number, number, number) -- `(MaxEntitiesPerWorker, SubPixelCullPixels, StageFarClip)`.
+]=]
+function ControllerTheory.InterpretWorkerEntities(ScoreOverride: number?): (number, number, number)
+	return RenderingRep.InterpretWorkerEntities(ScoreOverride)
+end
+
+--[=[
 	Returns the current `Atmosphere` quality score (`1..100`).
 
 	@return number -- Atmosphere quality score.
@@ -200,12 +235,75 @@ function ControllerTheory.ReportAtmosphereFeedback(ElapsedSeconds: number)
 end
 
 --[=[
-	Pushes the current `ControllerEnabled`, `ControllerFreeTimeReserve` (ms), `ControllerRendererWeight`
-	and `ControllerAtmosphereWeight` values into the running controller.
+	Updates target frame rate in FPS (`TargetFrameTime = 1 / TargetFps`).
+
+	@param TargetFps number -- Target frame rate in frames per second.
+]=]
+function ControllerTheory.SetTargetFps(TargetFps: number)
+	ControllerTheorySystem.SetTargetFps(TargetFps)
+end
+
+--[=[
+	Updates target frame time in seconds.
+
+	@param TargetFrameTimeSeconds number -- Target frame time in seconds.
+]=]
+function ControllerTheory.SetTargetFrameTime(TargetFrameTimeSeconds: number)
+	ControllerTheorySystem.SetTargetFrameTime(TargetFrameTimeSeconds)
+end
+
+--[=[
+	Updates headroom in milliseconds (`UsableFrameTime = TargetFrameTime - Headroom`).
+
+	@param HeadroomMilliseconds number -- Headroom in milliseconds.
+]=]
+function ControllerTheory.SetHeadroomMs(HeadroomMilliseconds: number)
+	ControllerTheorySystem.SetHeadroomMs(HeadroomMilliseconds)
+end
+
+--[=[
+	Returns the current usable managed frame budget in seconds (`TargetFrameTime - Headroom`).
+
+	@return number -- Usable frame time in seconds.
+]=]
+function ControllerTheory.GetUsableFrameTime(): number
+	return ControllerTheorySystem.GetUsableFrameTime()
+end
+
+--[=[
+	Pushes the current `ControllerEnabled`, `ControllerTargetFPS` / `ControllerTargetFrameTime`,
+	`ControllerHeadroomMs` / `ControllerFreeTimeReserve` (ms), `ControllerRendererWeight`,
+	`ControllerAtmosphereWeight`, and `ControllerWorkerEntitiesEnabled` values into the running controller.
 ]=]
 function ControllerTheory.Apply()
 	ControllerTheorySystem.SetEnabled(ControllerTheoryConfig.ControllerEnabled)
-	ControllerTheorySystem.SetFreeTimeReserveMs(ControllerTheoryConfig.ControllerFreeTimeReserve)
+
+	if ControllerTheoryConfig.ControllerTargetFPS ~= LastAppliedTargetFps then
+		const NextFps = math.max(1, ControllerTheoryConfig.ControllerTargetFPS :: number) :: number
+		ControllerTheoryConfig.ControllerTargetFrameTime = 1 / NextFps
+		ControllerTheorySystem.SetTargetFps(NextFps)
+	elseif ControllerTheoryConfig.ControllerTargetFrameTime ~= LastAppliedTargetFrameTime then
+		const NextFrameTime = math.max(1e-4, ControllerTheoryConfig.ControllerTargetFrameTime :: number) :: number
+		ControllerTheoryConfig.ControllerTargetFPS = 1 / NextFrameTime
+		ControllerTheorySystem.SetTargetFrameTime(NextFrameTime)
+	else
+		ControllerTheorySystem.SetTargetFps(ControllerTheoryConfig.ControllerTargetFPS)
+	end
+	LastAppliedTargetFps = ControllerTheoryConfig.ControllerTargetFPS
+	LastAppliedTargetFrameTime = ControllerTheoryConfig.ControllerTargetFrameTime
+
+	local NextHeadroomMs = ControllerTheoryConfig.ControllerHeadroomMs :: number
+	if ControllerTheoryConfig.ControllerHeadroomMs ~= LastAppliedHeadroomMs then
+		ControllerTheoryConfig.ControllerFreeTimeReserve = NextHeadroomMs
+	elseif ControllerTheoryConfig.ControllerFreeTimeReserve ~= LastAppliedReserveMs then
+		NextHeadroomMs = ControllerTheoryConfig.ControllerFreeTimeReserve
+		ControllerTheoryConfig.ControllerHeadroomMs = NextHeadroomMs
+	end
+	LastAppliedHeadroomMs = NextHeadroomMs
+	LastAppliedReserveMs = NextHeadroomMs
+	ControllerTheorySystem.SetHeadroomMs(NextHeadroomMs)
+
 	ControllerTheorySystem.ApplyConfigWeights()
+	RenderingRep.SetWorkerEntitiesEnabled(ControllerTheoryConfig.ControllerWorkerEntitiesEnabled)
 end
 return ControllerTheory

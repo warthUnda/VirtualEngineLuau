@@ -2,12 +2,20 @@
 --!native
 --!optimize 2
 
+--[=[
+	@class ViewCullingHelper
+	Virtual subdivision of oversized cube/plane entities and packed buffer
+	copy helpers for front-to-back frustum culling.
+]=]
+
 -- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
--- Imports --
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
+
+-- Libraries --
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
@@ -15,13 +23,14 @@ const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForCh
 const EntityBvh = require(script.Parent:WaitForChild("EntityBvh"))
 const ViewSortHelper = require(script.Parent:WaitForChild("ViewSortHelper"))
 
--- Settings --
+-- Configs --
 const COMPONENT_STRIDE = EcsConfigs.PositionStride :: number
 const DIRECTION_STRIDE = EcsConfigs.DirectionStride :: number
 const VISUAL_STRIDE = EcsConfigs.VisualStride :: number
 const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
 const SHAPE_ID_SHIFT = SettingsComponent.ShapeIdBitOffset :: number
 const MAX_SHAPE_ID = SettingsComponent.MaxShapeId :: number
+const IS_AABB_MASK = SettingsComponent.IsAabbMask :: number
 local RADIUS_PADDING_FACTOR = RenderConfig.CullingRadiusPaddingFactor * RenderConfig.CullingPaddingAmount :: number
 const NEAR_CLIP, FAR_CLIP = RenderConfig.RenderNearClip :: number, RenderConfig.RenderFarClip :: number
 const VIRTUAL_SUB_BIT, SUB_INDEX_MASK = 0x80000000 :: number, 0x7FFFFFFF :: number
@@ -33,10 +42,10 @@ local AXIS_SPLIT_MULT = RenderConfig.SubdivideAxisMinMultiplier :: number
 const SHAPE_CUBE, SHAPE_PLANE = 0 :: number, 4 :: number
 
 export type SubScratch = {
-	Capacity: number, SubPositions: buffer, SubSizes: buffer, SubParentIdxs: buffer, MassiveIdxs: buffer, MassiveDepths: buffer,
+	Capacity: number, SubCount: number, SubPositions: buffer, SubSizes: buffer, SubParentIdxs: buffer, MassiveIdxs: buffer, MassiveDepths: buffer,
 }
 
--- Variables --
+-- Tables --
 local ViewCullingHelper = {
 	VirtualSubBit = VIRTUAL_SUB_BIT,
 	SubIndexMask = SUB_INDEX_MASK,
@@ -44,9 +53,32 @@ local ViewCullingHelper = {
 }
 
 -- Functions --
+-- ============================================================================
+-- 1. VIRTUAL SUBDIVISION & PACKING HELPERS
+-- ============================================================================
 
 --[=[
 	Subdivides oversized cube/plane entities into frustum-culled virtual sub-cells.
+	@param SortedIds buffer -- Candidate `u32` entity key buffer.
+	@param SortedDepths buffer -- Candidate `f32` front-depth buffer.
+	@param BaseVisibleCount number -- Input visible candidate count.
+	@param BaseNeedsSort boolean -- Whether input depths are currently unsorted.
+	@param MaxOutEntries number -- Maximum entries allowed in `SortedIds`.
+	@param Sub SubScratch -- Preallocated virtual subdivision scratch buffers.
+	@param Positions buffer -- Entity position buffer.
+	@param Sizes buffer -- Entity size buffer.
+	@param Directions buffer -- Entity orientation basis buffer.
+	@param Settings buffer -- Entity settings bitfield buffer.
+	@param CamPos vector -- Camera world position.
+	@param CamRight vector -- Camera right axis.
+	@param CamUp vector -- Camera up axis.
+	@param CamLook vector -- Camera forward axis.
+	@param GuardX number -- Horizontal frustum guard-band tangent.
+	@param GuardY number -- Vertical frustum guard-band tangent.
+	@param PreSumAxes number? -- Optional precomputed sum of visible axis sizes.
+	@param PreMaxPlaneAxis number? -- Optional precomputed max plane extent.
+	@param PreMaxCubeAxis number? -- Optional precomputed max cube extent.
+	@return (number, boolean) -- `(NewVisibleCount, NeedsSort)`.
 ]=]
 function ViewCullingHelper.ExpandMassiveCandidates(
 	SortedIds: buffer, SortedDepths: buffer, BaseVisibleCount: number, BaseNeedsSort: boolean,
@@ -55,6 +87,7 @@ function ViewCullingHelper.ExpandMassiveCandidates(
 	CamPos: vector, CamRight: vector, CamUp: vector, CamLook: vector, GuardX: number, GuardY: number,
 	PreSumAxes: number?, PreMaxPlaneAxis: number?, PreMaxCubeAxis: number?
 ): (number, boolean)
+	Sub.SubCount = 0
 	if BaseVisibleCount <= 0 then return 0, BaseNeedsSort end
 	local SumAxes, MaxPlaneAxis, MaxCubeAxis = PreSumAxes or 0, PreMaxPlaneAxis or 0, PreMaxCubeAxis or 0
 	if PreSumAxes == nil then
@@ -100,7 +133,8 @@ function ViewCullingHelper.ExpandMassiveCandidates(
 	for m = 0, MassiveCount - 1 do
 		const MOff = m * 4 :: number
 		const ZeroIdx, OrigDepth = buffer.readu32(MassiveIdxs, MOff), buffer.readf32(MassiveDepths, MOff)
-		const ShapeId = bit32.band(bit32.rshift(buffer.readu32(Settings, ZeroIdx * SETTINGS_STRIDE), SHAPE_ID_SHIFT), MAX_SHAPE_ID) :: number
+		const PropReg = buffer.readu32(Settings, ZeroIdx * SETTINGS_STRIDE) :: number
+		const ShapeId = bit32.band(bit32.rshift(PropReg, SHAPE_ID_SHIFT), MAX_SHAPE_ID) :: number
 		const CompOff = ZeroIdx * COMPONENT_STRIDE :: number
 		const SizeX, SizeY, SizeZ = math.abs(buffer.readf32(Sizes, CompOff)), math.abs(buffer.readf32(Sizes, CompOff + 4)), math.abs(buffer.readf32(Sizes, CompOff + 8))
 		const MaxAxisSplits = if ShapeId == SHAPE_PLANE then PLANE_MAX_AXIS_SPLITS else CUBE_MAX_AXIS_SPLITS :: number
@@ -117,12 +151,15 @@ function ViewCullingHelper.ExpandMassiveCandidates(
 		end
 
 		const PosX, PosY, PosZ = buffer.readf32(Positions, CompOff), buffer.readf32(Positions, CompOff + 4), buffer.readf32(Positions, CompOff + 8)
-		const DirOff = ZeroIdx * DIRECTION_STRIDE :: number
-		local RightX, RightY, RightZ = buffer.readf32(Directions, DirOff), buffer.readf32(Directions, DirOff + 4), buffer.readf32(Directions, DirOff + 8)
-		local UpX, UpY, UpZ = buffer.readf32(Directions, DirOff + 12), buffer.readf32(Directions, DirOff + 16), buffer.readf32(Directions, DirOff + 20)
-		local LookX, LookY, LookZ = buffer.readf32(Directions, DirOff + 24), buffer.readf32(Directions, DirOff + 28), buffer.readf32(Directions, DirOff + 32)
-		if RightX * RightX + RightY * RightY + RightZ * RightZ < 0.5 then
-			RightX, RightY, RightZ, UpX, UpY, UpZ, LookX, LookY, LookZ = 1, 0, 0, 0, 1, 0, 0, 0, -1
+		local RightX, RightY, RightZ, UpX, UpY, UpZ, LookX, LookY, LookZ = 1, 0, 0, 0, 1, 0, 0, 0, -1
+		if not bit32.btest(PropReg, IS_AABB_MASK) then
+			const DirOff = ZeroIdx * DIRECTION_STRIDE :: number
+			RightX, RightY, RightZ = buffer.readf32(Directions, DirOff), buffer.readf32(Directions, DirOff + 4), buffer.readf32(Directions, DirOff + 8)
+			UpX, UpY, UpZ = buffer.readf32(Directions, DirOff + 12), buffer.readf32(Directions, DirOff + 16), buffer.readf32(Directions, DirOff + 20)
+			LookX, LookY, LookZ = buffer.readf32(Directions, DirOff + 24), buffer.readf32(Directions, DirOff + 28), buffer.readf32(Directions, DirOff + 32)
+			if RightX * RightX + RightY * RightY + RightZ * RightZ < 0.5 then
+				RightX, RightY, RightZ, UpX, UpY, UpZ, LookX, LookY, LookZ = 1, 0, 0, 0, 1, 0, 0, 0, -1
+			end
 		end
 
 		const SubSX, SubSY, SubSZ = SizeX / SplitsX, SizeY / SplitsY, SizeZ / SplitsZ
@@ -160,11 +197,17 @@ function ViewCullingHelper.ExpandMassiveCandidates(
 			end
 		end
 	end
+	Sub.SubCount = SubCount
 	return OutCount, true
 end
 
 --[=[
 	Copies sorted `(Ids, Sub)` entries into `Out` (`PackedStorage`) for callers using `PackFrontToBack`.
+	@param Ids buffer -- Sorted `u32` entity/sub-cell key buffer.
+	@param FilteredCount number -- Number of active entries in `Ids`.
+	@param Sub SubScratch -- Virtual subdivision scratch data.
+	@param Storage EcsTypes.EcsStorageTable -- Source ECS storage buffers.
+	@param Out EntityBvh.PackedStorage -- Destination packed component buffers.
 ]=]
 function ViewCullingHelper.PackSortedIntoBuffers(
 	Ids: buffer, FilteredCount: number, Sub: SubScratch, Storage: EcsTypes.EcsStorageTable, Out: EntityBvh.PackedStorage
@@ -178,18 +221,24 @@ function ViewCullingHelper.PackSortedIntoBuffers(
 			const SubIdx = bit32.band(Key, SUB_INDEX_MASK) - 1 :: number
 			const ParentIdx = buffer.readu32(SubParents, SubIdx * 4) :: number
 			const SubCompOff = SubIdx * COMPONENT_STRIDE :: number
+			const PropReg = buffer.readu32(SrcSet, ParentIdx * SETTINGS_STRIDE) :: number
 			buffer.copy(Out.Position, DstComp, SubPos, SubCompOff, COMPONENT_STRIDE)
 			buffer.copy(Out.Size, DstComp, SubSize, SubCompOff, COMPONENT_STRIDE)
-			buffer.copy(Out.Direction, Slot * DIRECTION_STRIDE, SrcDir, ParentIdx * DIRECTION_STRIDE, DIRECTION_STRIDE)
+			if not bit32.btest(PropReg, IS_AABB_MASK) then
+				buffer.copy(Out.Direction, Slot * DIRECTION_STRIDE, SrcDir, ParentIdx * DIRECTION_STRIDE, DIRECTION_STRIDE)
+			end
 			buffer.writeu32(Out.Visual, Slot * VISUAL_STRIDE, buffer.readu32(SrcVis, ParentIdx * VISUAL_STRIDE))
-			buffer.writeu32(Out.Settings, Slot * SETTINGS_STRIDE, buffer.readu32(SrcSet, ParentIdx * SETTINGS_STRIDE))
+			buffer.writeu32(Out.Settings, Slot * SETTINGS_STRIDE, PropReg)
 		else
 			const SrcComp = Key * COMPONENT_STRIDE :: number
+			const PropReg = buffer.readu32(SrcSet, Key * SETTINGS_STRIDE) :: number
 			buffer.copy(Out.Position, DstComp, SrcPos, SrcComp, COMPONENT_STRIDE)
 			buffer.copy(Out.Size, DstComp, SrcSize, SrcComp, COMPONENT_STRIDE)
-			buffer.copy(Out.Direction, Slot * DIRECTION_STRIDE, SrcDir, Key * DIRECTION_STRIDE, DIRECTION_STRIDE)
+			if not bit32.btest(PropReg, IS_AABB_MASK) then
+				buffer.copy(Out.Direction, Slot * DIRECTION_STRIDE, SrcDir, Key * DIRECTION_STRIDE, DIRECTION_STRIDE)
+			end
 			buffer.writeu32(Out.Visual, Slot * VISUAL_STRIDE, buffer.readu32(SrcVis, Key * VISUAL_STRIDE))
-			buffer.writeu32(Out.Settings, Slot * SETTINGS_STRIDE, buffer.readu32(SrcSet, Key * SETTINGS_STRIDE))
+			buffer.writeu32(Out.Settings, Slot * SETTINGS_STRIDE, PropReg)
 		end
 	end
 end

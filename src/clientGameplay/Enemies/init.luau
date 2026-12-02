@@ -173,10 +173,6 @@ function EnemyGameplay:Step(
 	else
 		self.RespawnTimer = 0
 	end
-
-	for _, Enemy: GameObject.EnemyGameObject in ipairs(self.Enemies) do
-		Enemy:UpdateWithPlayer(Dt, PlayerObj, BvhRoot)
-	end
 end
 
 --[=[

@@ -8,15 +8,18 @@
 	(`RenderingRep` + `AtmosphereShadowRep`).
 ]=]
 
+-- Static References --
 const CoreFolder = script:WaitForChild("Core")
 const ControllerFolder = script:WaitForChild("Controller")
 const ControllerRepsFolder = script:WaitForChild("ControllerReps")
 
+-- Libraries --
 const ControllerTheoryMath = require(CoreFolder:WaitForChild("ControllerTheoryMath"))
 const ResourceController = require(ControllerFolder:WaitForChild("ResourceController"))
 const RenderingRep = require(script.Parent:WaitForChild("Render"):WaitForChild("RenderingRep"))
 const AtmosphereShadowRep = require(ControllerRepsFolder:WaitForChild("AtmosphereShadowRep"))
 
+-- Tables --
 local ControllerTheory = {
 	State = ResourceController.State,
 	ResourceController = ResourceController,
@@ -36,7 +39,11 @@ local ControllerTheory = {
 	UpdateWhereInFrame = ResourceController.UpdateWhereInFrame,
 	SetWeights = ResourceController.SetWeights,
 	ApplyConfigWeights = ResourceController.ApplyConfigWeights,
+	SetTargetFps = ResourceController.SetTargetFps,
+	SetTargetFrameTime = ResourceController.SetTargetFrameTime,
+	SetHeadroomMs = ResourceController.SetHeadroomMs,
 	SetFreeTimeReserveMs = ResourceController.SetFreeTimeReserveMs,
+	GetUsableFrameTime = ResourceController.GetUsableFrameTime,
 	Reset = ResourceController.Reset,
 }
 

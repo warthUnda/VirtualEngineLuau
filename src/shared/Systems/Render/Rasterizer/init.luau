@@ -21,6 +21,7 @@ const RenderRoot = SharedFolder:WaitForChild("Systems"):WaitForChild("Render")
 const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
 const BufferHelper = require(script:WaitForChild("BufferHelper"))
 const TileRasterizerMath = require(script:WaitForChild("TileRasterizerMath"))
+const RasterInfoBuffer = require(script:WaitForChild("RasterInfoBuffer"))
 const TextureTable = require(RenderRoot:WaitForChild("Texture"):WaitForChild("TextureTable"))
 const QuadRenderer = require(RenderRoot:WaitForChild("QuadRenderer"))
 const RenderWorkerGateway = require(script:WaitForChild("RenderWorkerGateway"))
@@ -34,6 +35,7 @@ const TEXTURED_STRIDE = RenderConfig.RenderBufferLayoutSize :: number
 local Rasterizer = {
 	AreWorkersReady = RenderWorkerGateway.AreWorkersReady,
 	RasterizeBandDual = TileRasterizerMath.RasterizeBandDual,
+	InfoBuffer = RasterInfoBuffer,
 }
 
 -- Functions --
@@ -98,12 +100,28 @@ function Rasterizer.ExecuteSync(
 	BandInput.BandZBuf = SyncZBuf
 	BandInput.BandStartY = 0
 	BandInput.BandEndY = Height - 1
+	const RasterInfo = State.RasterInfo :: RasterInfoBuffer.InfoBuffer?
+	if RasterInfo ~= nil then
+		if RasterInfo.Height ~= Height then
+			RasterInfoBuffer.Reset(RasterInfo, Height)
+		end
+		BandInput.BandInfoBuf = RasterInfo.RowWork
+	else
+		BandInput.BandInfoBuf = nil
+	end
 	TileRasterizerMath.RasterizeBandDual(BandInput)
 
 	if SpriteCount > 0 then
 		QuadRenderer.RasterizeSpriteBand(
 			SyncBuf, SyncZBuf, Width, 0, Height - 1, SpriteSlice, SpriteCount, TexBuffers, TEXTURE_SIZE
 		)
+		if RasterInfo ~= nil then
+			RasterInfoBuffer.AddSpriteBandWork(RasterInfo.RowWork, 0, Height - 1, SpriteSlice, SpriteCount)
+		end
+	end
+	if RasterInfo ~= nil then
+		RasterInfo.HasHistory = true
+		RasterInfo.FrameId = State.CurrentFrame
 	end
 	State.QuadRenderer.LastCompositedFrame = State.CurrentFrame
 	State.MaxWorkerCpuTime = os.clock() - RasterStart

@@ -4,52 +4,59 @@
 
 --[=[
 	@class ViewObserverCodec
-	Packs, throttles, unpacks, and orthonormalizes 56-byte camera observer payloads
-	for server-side per-viewer frustum culling.
+	Stateless 56-byte camera observer wire codec shared by Server (`PlayerCuller`,
+	`Replicator`) and Client (`ClientObserverSync`), encoding camera origin,
+	orthonormal basis (`Look`, `Up`, `Right`), back-padding, and vertical FOV.
 ]=]
 
+-- Services --
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
-const RunService = game:GetService("RunService") :: RunService
 
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
-const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
-const CameraConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
-const PlayerConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
-const CameraStore = if RunService:IsClient()
-	then require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
-	else nil
 
-const DEFAULT_CAMERA_FOV = CameraConfig.DefaultCameraFOV :: number
+-- Libraries --
+const RenderConfig = require(ConfigsFolder:WaitForChild("RenderConfig"))
+const PlayerConfig =
+	require(ReplicatedStorage:WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerConfig"))
+
+-- Configs --
 const PLAYER_EYE_OFFSET = PlayerConfig.PlayerEyeOffset :: number
-const OBSERVER_SYNC_INTERVAL = PlayerConfig.ObserverSyncInterval :: number
-const OBSERVER_HEARTBEAT_INTERVAL = PlayerConfig.ObserverHeartbeatInterval :: number
-const OBSERVER_MIN_POS_DELTA_SQ = PlayerConfig.ObserverMinPositionDeltaSq :: number
-const OBSERVER_MIN_LOOK_DELTA_SQ = PlayerConfig.ObserverMinLookDeltaSq :: number
-const OBSERVER_MIN_FOV_DELTA = PlayerConfig.ObserverMinFovDelta :: number
 const OBSERVER_PAYLOAD_BYTES = 56 :: number
 
 export type ObserverSnapshot = {
-	OriginX: number, OriginY: number, OriginZ: number,
-	LookX: number, LookY: number, LookZ: number,
-	UpX: number, UpY: number, UpZ: number,
-	RightX: number, RightY: number, RightZ: number,
+	OriginX: number,
+	OriginY: number,
+	OriginZ: number,
+	LookX: number,
+	LookY: number,
+	LookZ: number,
+	UpX: number,
+	UpY: number,
+	UpZ: number,
+	RightX: number,
+	RightY: number,
+	RightZ: number,
 	ExtraBackPadding: number,
 	FovDegrees: number,
 }
 
-local ObserverAccumulator = OBSERVER_SYNC_INTERVAL :: number
-local HasSentObserver = false :: boolean
-local LastSentClock = 0 :: number
-local LastSentOriginX, LastSentOriginY, LastSentOriginZ = 0 :: number, 0 :: number, 0 :: number
-local LastSentLookX, LastSentLookY, LastSentLookZ = 0 :: number, 0 :: number, -1 :: number
-local LastSentFov = DEFAULT_CAMERA_FOV :: number
-const ClientObserverPayload = buffer.create(OBSERVER_PAYLOAD_BYTES) :: buffer
-
+-- Tables --
 local ViewObserverCodec = {
 	ObserverPayloadBytes = OBSERVER_PAYLOAD_BYTES,
 }
 
+-- Functions --
+
+--[=[
+	Computes extra near-plane back-padding from third-person camera offset relative
+	to `PlayerPosition` eye height.
+
+	@param CamPos Vector3 -- Camera world position.
+	@param PlayerPosition Vector3 -- Player center world position.
+	@return number -- Extra back-padding distance in studs.
+]=]
 function ViewObserverCodec.ComputeBackPadding(CamPos: Vector3, PlayerPosition: Vector3): number
 	const DiffX = CamPos.X - PlayerPosition.X :: number
 	const DiffY = CamPos.Y - (PlayerPosition.Y + PLAYER_EYE_OFFSET) :: number
@@ -57,6 +64,18 @@ function ViewObserverCodec.ComputeBackPadding(CamPos: Vector3, PlayerPosition: V
 	return math.sqrt(DiffX * DiffX + DiffY * DiffY + DiffZ * DiffZ) * (RenderConfig.CullingPaddingAmount :: number)
 end
 
+--[=[
+	Writes a 56-byte camera observer state packet into `PayloadBuffer`.
+
+	@param PayloadBuffer buffer -- Destination buffer (`>= 56` bytes).
+	@param CamPos Vector3 -- Camera world position.
+	@param Look Vector3 -- Camera unit look vector.
+	@param Up Vector3 -- Camera unit up vector.
+	@param Right Vector3 -- Camera unit right vector.
+	@param ExtraBackPadding number -- Extra rear culling padding in studs.
+	@param CamFov number -- Vertical field of view in degrees.
+	@return boolean -- `true` when written successfully.
+]=]
 function ViewObserverCodec.WriteObserverPayload(
 	PayloadBuffer: buffer,
 	CamPos: Vector3,
@@ -86,79 +105,45 @@ function ViewObserverCodec.WriteObserverPayload(
 	return true
 end
 
-function ViewObserverCodec.PackClientObserverState(PayloadBuffer: buffer, PlayerPosition: Vector3): boolean
-	if not CameraStore or buffer.len(PayloadBuffer) < OBSERVER_PAYLOAD_BYTES then
-		return false
-	end
+--[=[
+	Unpacks, sanitizes, and re-orthonormalizes an incoming 56-byte observer buffer.
 
-	const CamTable = CameraStore.GetCameraTable()
-	const CamCFrame = CamTable.CameraCFrame :: CFrame
-	const CamPos = CamCFrame.Position :: Vector3
-	const Look = CamCFrame.LookVector :: Vector3
-	const Up = CamCFrame.UpVector :: Vector3
-	const Right = CamCFrame.RightVector :: Vector3
-	const CamFov = (CamTable.CameraFOV or DEFAULT_CAMERA_FOV) :: number
-
-	const Dx, Dy, Dz = CamPos.X - LastSentOriginX, CamPos.Y - LastSentOriginY, CamPos.Z - LastSentOriginZ
-	const PosDistSq = Dx * Dx + Dy * Dy + Dz * Dz :: number
-	const Lx, Ly, Lz = Look.X - LastSentLookX, Look.Y - LastSentLookY, Look.Z - LastSentLookZ
-	const LookDiffSq = Lx * Lx + Ly * Ly + Lz * Lz :: number
-
-	const NowClock = os.clock() :: number
-	if
-		HasSentObserver
-		and (NowClock - LastSentClock) < OBSERVER_HEARTBEAT_INTERVAL
-		and PosDistSq < OBSERVER_MIN_POS_DELTA_SQ
-		and LookDiffSq < OBSERVER_MIN_LOOK_DELTA_SQ
-		and math.abs(CamFov - LastSentFov) < OBSERVER_MIN_FOV_DELTA
-	then
-		return false
-	end
-
-	HasSentObserver = true
-	LastSentClock = NowClock
-	LastSentOriginX, LastSentOriginY, LastSentOriginZ = CamPos.X, CamPos.Y, CamPos.Z
-	LastSentLookX, LastSentLookY, LastSentLookZ = Look.X, Look.Y, Look.Z
-	LastSentFov = CamFov
-
-	const ExtraBackPadding = ViewObserverCodec.ComputeBackPadding(CamPos, PlayerPosition)
-	return ViewObserverCodec.WriteObserverPayload(PayloadBuffer, CamPos, Look, Up, Right, ExtraBackPadding, CamFov)
-end
-
-function ViewObserverCodec.StepObserverSync(DeltaTime: number, PlayerPosition: Vector3): buffer?
-	ObserverAccumulator += DeltaTime
-	if ObserverAccumulator < OBSERVER_SYNC_INTERVAL then
-		return nil
-	end
-	ObserverAccumulator = 0
-	if ViewObserverCodec.PackClientObserverState(ClientObserverPayload, PlayerPosition) then
-		return ClientObserverPayload
-	end
-	return nil
-end
-
+	@param PayloadBuffer buffer -- Incoming network payload buffer.
+	@return (boolean, ObserverSnapshot?) -- `(IsValid, SanitizedSnapshot)`.
+]=]
 function ViewObserverCodec.UnpackAndValidateObserver(PayloadBuffer: buffer): (boolean, ObserverSnapshot?)
 	if typeof(PayloadBuffer) ~= "buffer" or buffer.len(PayloadBuffer) < OBSERVER_PAYLOAD_BYTES then
 		return false, nil
 	end
 
-	const OriginX, OriginY, OriginZ =
+	const OriginX: number, OriginY: number, OriginZ: number =
 		buffer.readf32(PayloadBuffer, 0), buffer.readf32(PayloadBuffer, 4), buffer.readf32(PayloadBuffer, 8)
-	const LookX, LookY, LookZ =
+	const LookX: number, LookY: number, LookZ: number =
 		buffer.readf32(PayloadBuffer, 12), buffer.readf32(PayloadBuffer, 16), buffer.readf32(PayloadBuffer, 20)
-	const UpX, UpY, UpZ =
+	const UpX: number, UpY: number, UpZ: number =
 		buffer.readf32(PayloadBuffer, 24), buffer.readf32(PayloadBuffer, 28), buffer.readf32(PayloadBuffer, 32)
-	const RightX, RightY, RightZ =
+	const RightX: number, RightY: number, RightZ: number =
 		buffer.readf32(PayloadBuffer, 36), buffer.readf32(PayloadBuffer, 40), buffer.readf32(PayloadBuffer, 44)
 	const ExtraBackPadding = buffer.readf32(PayloadBuffer, 48) :: number
 	const FovDegrees = buffer.readf32(PayloadBuffer, 52) :: number
 
-	const AllFinite = OriginX == OriginX and OriginY == OriginY and OriginZ == OriginZ
-		and LookX == LookX and LookY == LookY and LookZ == LookZ
-		and UpX == UpX and UpY == UpY and UpZ == UpZ
-		and RightX == RightX and RightY == RightY and RightZ == RightZ
-		and ExtraBackPadding == ExtraBackPadding and FovDegrees == FovDegrees
-		and math.abs(OriginX) < 1e6 and math.abs(OriginY) < 1e6 and math.abs(OriginZ) < 1e6 :: boolean
+	const AllFinite = OriginX == OriginX
+		and OriginY == OriginY
+		and OriginZ == OriginZ
+		and LookX == LookX
+		and LookY == LookY
+		and LookZ == LookZ
+		and UpX == UpX
+		and UpY == UpY
+		and UpZ == UpZ
+		and RightX == RightX
+		and RightY == RightY
+		and RightZ == RightZ
+		and ExtraBackPadding == ExtraBackPadding
+		and FovDegrees == FovDegrees
+		and math.abs(OriginX) < 1e6
+		and math.abs(OriginY) < 1e6
+		and math.abs(OriginZ) < 1e6 :: boolean
 	if not AllFinite then
 		return false, nil
 	end
@@ -171,7 +156,8 @@ function ViewObserverCodec.UnpackAndValidateObserver(PayloadBuffer: buffer): (bo
 	end
 
 	const InvLookLen = 1 / math.sqrt(LookLenSq) :: number
-	const NormLookX, NormLookY, NormLookZ = LookX * InvLookLen, LookY * InvLookLen, LookZ * InvLookLen
+	const NormLookX: number, NormLookY: number, NormLookZ: number =
+		LookX * InvLookLen, LookY * InvLookLen, LookZ * InvLookLen
 	local OrthoRightX = NormLookY * UpZ - NormLookZ * UpY :: number
 	local OrthoRightY = NormLookZ * UpX - NormLookX * UpZ :: number
 	local OrthoRightZ = NormLookX * UpY - NormLookY * UpX :: number
@@ -189,10 +175,18 @@ function ViewObserverCodec.UnpackAndValidateObserver(PayloadBuffer: buffer): (bo
 	const OrthoUpZ = OrthoRightX * NormLookY - OrthoRightY * NormLookX :: number
 
 	return true, {
-		OriginX = OriginX, OriginY = OriginY, OriginZ = OriginZ,
-		LookX = NormLookX, LookY = NormLookY, LookZ = NormLookZ,
-		UpX = OrthoUpX, UpY = OrthoUpY, UpZ = OrthoUpZ,
-		RightX = OrthoRightX, RightY = OrthoRightY, RightZ = OrthoRightZ,
+		OriginX = OriginX,
+		OriginY = OriginY,
+		OriginZ = OriginZ,
+		LookX = NormLookX,
+		LookY = NormLookY,
+		LookZ = NormLookZ,
+		UpX = OrthoUpX,
+		UpY = OrthoUpY,
+		UpZ = OrthoUpZ,
+		RightX = OrthoRightX,
+		RightY = OrthoRightY,
+		RightZ = OrthoRightZ,
 		ExtraBackPadding = math.clamp(ExtraBackPadding, 0, 200),
 		FovDegrees = math.clamp(FovDegrees, 10, 120),
 	}

@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -17,12 +16,14 @@ const RunService = game:GetService("RunService") :: RunService
 
 -- Static References --
 const LocalPlayer = Players.LocalPlayer :: Player
+const ClientFolder = script.Parent
+const ClientSubSystems = ClientFolder:WaitForChild("SubSystems")
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 
 -- Libraries --
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
-const CameraStore = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore"))
-const Night = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Night"))
+const CameraStore = require(ClientSubSystems:WaitForChild("Camera"):WaitForChild("CameraStore"))
+const Night = require(ClientSubSystems:WaitForChild("Night"))
 
 -- Configs --
 const RENDER_GUI_NAME = RenderConfig.RendererScreenGuiName :: string

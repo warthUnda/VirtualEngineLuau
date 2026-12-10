@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -8,15 +7,11 @@
 	utilities shared by `EnemyGameObject` and `EnemyGameplay`.
 ]=]
 
--- Services --
-const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
-
 -- Static References --
-const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-const SystemsFolder = SharedFolder:WaitForChild("Systems")
+const SharedFolder = script.Parent.Parent.Parent
 
 -- Libraries --
-const Bvh = require(SystemsFolder:WaitForChild("Bvh"))
+const Bvh = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Bvh"))
 
 -- Tables --
 local EnemyGameObjectHelper = {}

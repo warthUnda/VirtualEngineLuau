@@ -4,25 +4,34 @@
 
 --[=[
 	@class ReplicationReceiver
-	Client-side binary delta receiver applying server entity packets, synced
-	`TextureTable` entries, and `PlayerService` registry updates into `EcsStorage`.
+	Client replication listener applying incoming `ReplicationCodec` binary packets,
+	`TextureTable` entries, and `PlayerClientSync` registry updates into `EcsStorage`.
 ]=]
 
+-- Services --
 const Players = game:GetService("Players") :: Players
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
+-- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
+
+-- Libraries --
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
-const ReplicationCodec = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Replication"):WaitForChild("ReplicationCodec"))
-const TextureTable = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Texture"):WaitForChild("TextureTable"))
-const PlayerService = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Player"):WaitForChild("PlayerService"))
+const ReplicationCodec =
+	require(SharedFolder:WaitForChild("Systems"):WaitForChild("Replication"):WaitForChild("ReplicationCodec"))
+const TextureTable =
+	require(SharedFolder:WaitForChild("Systems"):WaitForChild("Render"):WaitForChild("Texture"):WaitForChild("TextureTable"))
 const EcsStorage = require(script.Parent.Parent:WaitForChild("EcsStorage"))
 const ClientRemotes = require(script.Parent:WaitForChild("ClientRemotes"))
+const PlayerClientSync = require(script.Parent:WaitForChild("PlayerClientSync"))
 
+-- Variables --
 local Started = false :: boolean
 
+-- Tables --
 local ReplicationReceiver = {}
 
+-- Local Functions --
 local function applySyncedTextures(Entries: any)
 	if type(Entries) ~= "table" then
 		return
@@ -36,6 +45,16 @@ local function applySyncedTextures(Entries: any)
 	end)
 end
 
+-- Functions --
+
+--[=[
+	Binds client remote handlers for entity deltas, textures, and player registry sync,
+	then requests the initial server snapshot.
+
+	@param Storage EcsTypes.EcsStorageTable -- Client ECS storage.
+	@param Linker any -- Client `OopLinker` instance.
+	@param OnWorldChanged (() -> ())? -- Optional callback fired when replicated entities mutate.
+]=]
 function ReplicationReceiver.Start(
 	Storage: EcsTypes.EcsStorageTable,
 	Linker: any,
@@ -55,7 +74,7 @@ function ReplicationReceiver.Start(
 
 	Remotes.PlayerRegistryRemote.OnClientEvent:Connect(function(Entries: any)
 		if type(Entries) == "table" then
-			PlayerService.ApplyRegistryEntries(Entries, Storage, Linker, LocalUserId)
+			PlayerClientSync.ApplyRegistryEntries(Entries, Storage, Linker, LocalUserId)
 		end
 	end)
 

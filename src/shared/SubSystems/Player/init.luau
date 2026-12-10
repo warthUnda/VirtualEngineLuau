@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -12,19 +11,17 @@
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
 -- Static References --
-const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-const ConfigsFolder = SharedFolder:WaitForChild("Configs")
-const SystemsFolder = SharedFolder:WaitForChild("Systems")
+const SharedFolder = script.Parent.Parent
+const SharedSystems = SharedFolder:WaitForChild("Systems")
 const SharedGameplayFolder = ReplicatedStorage:WaitForChild("SharedGameplay")
 
 -- Libraries --
-const Bvh = require(SystemsFolder:WaitForChild("Bvh"))
-const HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
+const Bvh = require(SharedSystems:WaitForChild("Bvh"))
+const HashGrid = require(SharedSystems:WaitForChild("HashGrid"))
 const GoodSignal = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("GoodSignal"))
-const CameraConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("CameraConfig"))
-const PlayerPhysicsConfig = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
+const CameraConfig = require(SharedGameplayFolder:WaitForChild("Configs"):WaitForChild("CameraConfig"))
+const PlayerPhysicsConfig = require(SharedGameplayFolder:WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
 const DamageConfigs = require(SharedGameplayFolder:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
-const MovementApplier = require(script:WaitForChild("Physics"):WaitForChild("Controller"):WaitForChild("MovementApplier"))
 const Collision = require(script:WaitForChild("Collision"))
 const PlayerCombatHelper = require(script:WaitForChild("PlayerCombatHelper"))
 
@@ -147,27 +144,35 @@ end
 	@param Dt number -- Frame delta time in seconds.
 	@param BvhRoot Bvh.Node? -- World triangle BVH root.
 	@param Grid HashGrid.HashGrid? -- Broadphase HashGrid.
+	@param MoveDirection Vector3? -- Optional horizontal move vector (defaults to `Vector3.zero`).
+	@param JumpRequested boolean? -- Optional jump impulse flag (defaults to `false`).
 ]=]
-function Player:Step(Dt: number, BvhRoot: Bvh.Node?, Grid: HashGrid.HashGrid?)
+function Player:Step(
+	Dt: number,
+	BvhRoot: Bvh.Node?,
+	Grid: HashGrid.HashGrid?,
+	MoveDirection: Vector3?,
+	JumpRequested: boolean?
+)
 	const Data = self.Data :: PlayerData
 	if not self.Enabled or not Data.Alive then
 		return
 	end
 
 	const ClampedDt = math.min(Dt, MAX_STEP_TIME) :: number
-	const MoveDirection = MovementApplier.step()
-	if MoveDirection.Magnitude > 0 then
-		Data.Direction = MoveDirection
+	const ActiveMoveDir = MoveDirection or Vector3.zero
+	if ActiveMoveDir.Magnitude > 0 then
+		Data.Direction = ActiveMoveDir
 	end
 
-	if MovementApplier.consumejumprequest() and Data.Grounded then
+	if JumpRequested == true and Data.Grounded then
 		Data.VelocityY = JUMP_SPEED
 		Data.Grounded = false
 	end
 
-	const Wanted = Data.Position + MoveDirection * PlayerPhysicsConfig.MoveSpeed * ClampedDt
+	const Wanted = Data.Position + ActiveMoveDir * PlayerPhysicsConfig.MoveSpeed * ClampedDt
 	Data.Position, Data.VelocityY, Data.Grounded =
-		Collision.Resolve(Wanted, Data.VelocityY, MoveDirection, ClampedDt, BvhRoot, Grid)
+		Collision.Resolve(Wanted, Data.VelocityY, ActiveMoveDir, ClampedDt, BvhRoot, Grid)
 end
 
 --[=[

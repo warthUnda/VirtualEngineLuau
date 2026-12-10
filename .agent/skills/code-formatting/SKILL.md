@@ -25,9 +25,6 @@ description: Architecture invariants, 250-line modular decomposition, subagent d
 - Tactically make code as flat, predictable, and linearly structured as possible to read—**without sacrificing performance, zero-allocation guarantees, type safety, or exact runtime behavior**.
 
 ---
-
-## 2. Project Structure, 250-Line Cap & File Placement
-
 ### Flat & Deterministic Code Architecture
 - Author all execution paths to be **flat, linear, and deterministic**:
   - Data flows top-to-bottom through explicit inputs and outputs rather than hidden cross-file side effects.
@@ -89,7 +86,6 @@ Start every engine/system `.luau` file with all three directives, and indent wit
 
 ```lua
 --!strict
---!native
 --!optimize 2
 ```
 

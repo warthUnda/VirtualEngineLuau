@@ -9,6 +9,24 @@
       "SharedGameplay": {
         "$path": "src/sharedGameplay"
       },
+      "CoreEvents": {
+        "$className": "Folder",
+        "ReplicateEntitiesEvent": {
+          "$className": "RemoteEvent"
+        },
+        "ObserverStateEvent": {
+          "$className": "UnreliableRemoteEvent"
+        },
+        "TextureSyncEvent": {
+          "$className": "RemoteEvent"
+        },
+        "PlayerStateEvent": {
+          "$className": "UnreliableRemoteEvent"
+        },
+        "PlayerRegistryEvent": {
+          "$className": "RemoteEvent"
+        }
+      },
       "Packages": {
         "$path": "Packages"
       },

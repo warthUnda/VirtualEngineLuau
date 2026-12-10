@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -15,8 +14,8 @@ const Players = game:GetService("Players") :: Players
 -- Static References --
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const SystemsFolder = SharedFolder:WaitForChild("Systems")
-const RenderFolder = SystemsFolder:WaitForChild("Render")
 const ClientFolder = Players.LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("Client")
+const RenderFolder = ClientFolder:WaitForChild("Systems"):WaitForChild("Render")
 
 -- Libraries --
 const EcsStorage = require(ClientFolder:WaitForChild("EcsStorage"))
@@ -26,6 +25,7 @@ const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("
 const ControllerTheory = require(SystemsFolder:WaitForChild("ControllerTheory"))
 const RendererModuleFolder = RenderFolder:WaitForChild("Renderer")
 const Renderer = require(RendererModuleFolder)
+const Shadows = require(RenderFolder:WaitForChild("Shadows"))
 const SettingsComponent = require(SystemsFolder:WaitForChild("Ecs"))
 const ComponentLibrary = require(SystemsFolder:WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 
@@ -43,7 +43,7 @@ return function()
 			SkyOcclusion.SetSampleCount(PrevSamples)
 		end)
 
-		it("skips stationary unanchored parts in UpdateMovingParts and updates moved CFrames", function()
+		it("remains untied from workspace part movement and deletion after ingestion", function()
 			const Storage = EcsStorage.GetStorage()
 			const TestPart = Instance.new("Part")
 			TestPart.Anchored = false
@@ -63,21 +63,19 @@ return function()
 			const VersionBuf = Storage.VersionBuffer :: buffer
 			const InitialVer = buffer.readu32(VersionBuf, (Id - 1) * 4)
 
-			for _ = 1, 20 do
+			TestPart.CFrame = CFrame.new(24, 52, 10)
+			for _ = 1, 5 do
 				EcsStorage.UpdateMovingParts()
 			end
 			expect(buffer.readu32(VersionBuf, (Id - 1) * 4)).to.equal(InitialVer)
-
-			TestPart.CFrame = CFrame.new(24, 52, 10)
-			for _ = 1, 20 do
-				EcsStorage.UpdateMovingParts()
-			end
-			expect(buffer.readu32(VersionBuf, (Id - 1) * 4) > InitialVer).to.equal(true)
 			const Pos = ComponentLibrary.ReadPositionComponent(Id, Storage)
-			expect(math.abs(Pos.X - 24) < 1e-3 and math.abs(Pos.Y - 52) < 1e-3).to.equal(true)
+			expect(math.abs(Pos.X - 10) < 1e-3 and math.abs(Pos.Y - 50) < 1e-3).to.equal(true)
 
 			TestPart:Destroy()
 			EcsStorage.UpdateMovingParts()
+			expect(EcsStorage.IsAlive(Handle)).to.equal(true)
+
+			expect(EcsStorage.FreeEntity(Id)).to.equal(true)
 			expect(EcsStorage.IsAlive(Handle)).to.equal(false)
 		end)
 	end)
@@ -85,6 +83,10 @@ return function()
 	describe("Client Headless Renderer & ControllerTheory", function()
 		it("renders an isolated scene synchronously without workers and preserves transparent sky", function()
 			expect(ControllerTheory.RenderingRep.GetScore() >= 1).to.equal(true)
+			ControllerTheory.AtmosphereShadowRep.ApplyBudgets(Shadows, nil, 10)
+			const AppliedRecompute, AppliedInterval = Shadows.GetQualityBudget()
+			expect(AppliedRecompute <= 16 and AppliedInterval >= 10).to.equal(true)
+			ControllerTheory.AtmosphereShadowRep.ApplyBudgets(Shadows, nil, 100)
 
 			const IsolatedStorage = SettingsComponent.CreateStorage(8)
 			const Id = SettingsComponent.AllocateEntity(IsolatedStorage)
@@ -123,31 +125,102 @@ return function()
 			expect(RendererAny.CachedProjHeight).to.equal(nil)
 
 			TestRenderer:Init(HostFolder, false)
+			expect(TestRenderer.ImageLabel ~= nil).to.equal(true)
+			if TestRenderer.ImageLabel then
+				expect(TestRenderer.ImageLabel.ResampleMode).to.equal(Enum.ResamplerMode.Pixelated)
+			end
+			const ScanlineOverlay = if TestRenderer.ScreenGui
+				then TestRenderer.ScreenGui:FindFirstChild("ScanlineOverlay") :: ImageLabel?
+				else nil
+			expect(ScanlineOverlay ~= nil).to.equal(true)
+			if ScanlineOverlay and TestRenderer.ImageLabel then
+				expect(ScanlineOverlay.ScaleType).to.equal(Enum.ScaleType.Tile)
+				expect(ScanlineOverlay.ResampleMode).to.equal(Enum.ResamplerMode.Pixelated)
+				expect(ScanlineOverlay.ZIndex > TestRenderer.ImageLabel.ZIndex).to.equal(true)
+				const FixedBandCount = (RenderConfig :: { [string]: any }).ScanlineBandCount :: number?
+				expect(type(FixedBandCount) == "number" and (FixedBandCount :: number) >= 1).to.equal(true)
+				if FixedBandCount ~= nil then
+					expect(math.abs(ScanlineOverlay.TileSize.Y.Scale - (1 / FixedBandCount)) < 1e-6).to.equal(true)
+				end
+			end
+			const ScanlineImage = RendererAny.ScanlineImage :: EditableImage?
+			expect(ScanlineImage ~= nil).to.equal(true)
+			if ScanlineImage then
+				expect(ScanlineImage.Size).to.equal(Vector2.new(1, 2))
+				const MaskBytes = ScanlineImage:ReadPixelsBuffer(Vector2.zero, Vector2.new(1, 2))
+				expect(buffer.readu32(MaskBytes, 0)).to.equal(0xFF000000)
+				expect(buffer.readu32(MaskBytes, 4)).to.equal(0)
+			end
+
 			const Ok = TestRenderer:DrawFrame(IsolatedStorage, 1, CFrame.new(0, 0, 0), 70)
 			expect(Ok).to.equal(true)
 			expect(RendererAny.CachedCameraCFrame).to.equal(nil)
 			expect(RendererAny.CachedCameraFOV).to.equal(nil)
 			expect(RendererAny.CachedProjWidth).to.equal(nil)
 			expect(RendererAny.CachedProjHeight).to.equal(nil)
+			expect(TestRenderer.ImageSize).to.equal(Vector2.new(64, 32))
 			expect(TestRenderer.PixelBuffer ~= nil).to.equal(true)
+			local Frame1Phase0Color = 0 :: number
 			if TestRenderer.PixelBuffer then
+				expect(buffer.len(TestRenderer.PixelBuffer)).to.equal(64 * 32 * 4)
 				expect(buffer.readu32(TestRenderer.PixelBuffer, 0)).to.equal(0)
-				const CenterOff = (32 * 64 + 32) * 4
-				expect(bit32.rshift(buffer.readu32(TestRenderer.PixelBuffer, CenterOff), 24)).to.equal(255)
+				-- Frame 1 (post-init/resize seed) populates both Phase 0 and adjacent Phase 1 rows so no rows flash transparent
+				const Phase0CenterOff = (16 * 64 + 32) * 4
+				const Phase1CenterOff = (15 * 64 + 32) * 4
+				Frame1Phase0Color = buffer.readu32(TestRenderer.PixelBuffer, Phase0CenterOff)
+				expect(bit32.rshift(Frame1Phase0Color, 24)).to.equal(255)
+				expect(bit32.rshift(buffer.readu32(TestRenderer.PixelBuffer, Phase1CenterOff), 24)).to.equal(255)
 			end
 
-			const FlowEmptyOk = Renderer.DrawFrame(TestRenderer, IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)
-			expect(FlowEmptyOk).to.equal(true)
+			-- Frame 2 (steady-state FieldPhase 1) changes entity color: updates odd PackedY = 15 while preserving Frame 1's PackedY = 16
+			ComponentLibrary.AddVisualComponent(40, 220, 180, Id, IsolatedStorage)
+			const SecondOk = TestRenderer:DrawFrame(IsolatedStorage, 1, CFrame.new(0, 0, 0), 70)
+			expect(SecondOk).to.equal(true)
 			if TestRenderer.PixelBuffer then
-				const CenterOff = (32 * 64 + 32) * 4
-				expect(buffer.readu32(TestRenderer.PixelBuffer, CenterOff)).to.equal(0)
+				const Phase0CenterOff = (16 * 64 + 32) * 4
+				const Phase1CenterOff = (15 * 64 + 32) * 4
+				const Phase0After = buffer.readu32(TestRenderer.PixelBuffer, Phase0CenterOff)
+				const Phase1After = buffer.readu32(TestRenderer.PixelBuffer, Phase1CenterOff)
+				expect(Phase0After).to.equal(Frame1Phase0Color)
+				expect(bit32.rshift(Phase1After, 24)).to.equal(255)
+				expect(Phase1After ~= Frame1Phase0Color).to.equal(true)
+			end
+
+			-- Downscaling locks ScanlineOverlay.TileSize to fixed ScanlineBandCount and seeds both interlace fields on the resize frame
+			const BufferHelper = require(RenderFolder:WaitForChild("Rasterizer"):WaitForChild("BufferHelper"))
+			TestRenderer.ResolutionScale = 0.5
+			BufferHelper.SyncViewportAndScale(TestRenderer, nil)
+			const DownscaleOk = TestRenderer:DrawFrame(IsolatedStorage, 1, CFrame.new(0, 0, 0), 70)
+			expect(DownscaleOk).to.equal(true)
+			expect(TestRenderer.ImageSize).to.equal(Vector2.new(32, 16))
+			if ScanlineOverlay then
+				const FixedBandCount = (RenderConfig :: { [string]: any }).ScanlineBandCount :: number?
+				if FixedBandCount ~= nil then
+					expect(math.abs(ScanlineOverlay.TileSize.Y.Scale - (1 / FixedBandCount)) < 1e-6).to.equal(true)
+				end
+			end
+			if TestRenderer.PixelBuffer then
+				const DownPhase0Off = (8 * 32 + 16) * 4
+				const DownPhase1Off = (7 * 32 + 16) * 4
+				expect(bit32.rshift(buffer.readu32(TestRenderer.PixelBuffer, DownPhase0Off), 24)).to.equal(255)
+				expect(bit32.rshift(buffer.readu32(TestRenderer.PixelBuffer, DownPhase1Off), 24)).to.equal(255)
+			end
+
+			const FlowEmptyOk1 = Renderer.DrawFrame(TestRenderer, IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)
+			const FlowEmptyOk2 = Renderer.DrawFrame(TestRenderer, IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)
+			expect(FlowEmptyOk1 and FlowEmptyOk2).to.equal(true)
+			if TestRenderer.PixelBuffer then
+				const DownPhase0Off = (8 * 32 + 16) * 4
+				const DownPhase1Off = (7 * 32 + 16) * 4
+				expect(buffer.readu32(TestRenderer.PixelBuffer, DownPhase0Off)).to.equal(0)
+				expect(buffer.readu32(TestRenderer.PixelBuffer, DownPhase1Off)).to.equal(0)
 			end
 
 			TestRenderer:Destroy()
 			HostFolder:Destroy()
 		end)
 
-		it("renders every frame by default without frame skipping and still paces when TargetFps is set", function()
+		it("renders uncapped by default and respects explicit TargetFps overrides", function()
 			const LifecycleModule = RendererModuleFolder:FindFirstChild("RendererLifecycleHelper") :: ModuleScript?
 			const StateModule = RendererModuleFolder:FindFirstChild("RendererStateHelper") :: ModuleScript?
 			expect(LifecycleModule ~= nil and StateModule ~= nil).to.equal(true)
@@ -190,7 +263,7 @@ return function()
 			expect(PacedRenderer:DrawFrame(IsolatedStorage, 0, CFrame.new(0, 0, 0), 70)).to.equal(false)
 
 			const SimState: any = { MinFrameInterval = 1 / 40, NextRenderClock = 0 }
-			local RenderedFrames = 0
+			local RenderedFrames = 0 :: number
 			for Tick = 0, 59 do
 				if RendererStateHelper.ShouldRenderFrame(SimState, 10 + Tick * (1 / 60)) then
 					RenderedFrames += 1

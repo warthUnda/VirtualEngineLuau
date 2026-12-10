@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -13,9 +12,11 @@
 local RenderConfig = {}
 
 --[=[ Base internal render target width ceiling in pixels. ]=]
-RenderConfig.RenderWidth = 960 :: number
+RenderConfig.RenderWidth = 320 :: number
 --[=[ Base internal render target height ceiling in pixels. ]=]
-RenderConfig.RenderHeight = 720 :: number
+RenderConfig.RenderHeight = 240 :: number
+--[=[ Fixed vertical scanline overlay band count (independent of dynamic resolution downscaling). ]=]
+RenderConfig.ScanlineBandCount = 120 :: number
 
 --[=[ Name of the PlayerGui ScreenGui hosting the viewport. ]=]
 RenderConfig.RendererScreenGuiName = "RendererScreenGui" :: string
@@ -44,6 +45,16 @@ RenderConfig.UntexturedBufferLayoutSize = 32 :: number
 RenderConfig.MinRenderStagedCapacity = 64 :: number
 --[=[ Minimum staged triangle capacity per parallel worker Actor. ]=]
 RenderConfig.MinWorkerStagedTriangles = 1024 :: number
+--[=[ Initial demand-grown untextured triangle capacity per worker band. ]=]
+RenderConfig.InitialWorkerUntexCapacity = 1536 :: number
+--[=[ Initial demand-grown textured triangle capacity per worker band. ]=]
+RenderConfig.InitialWorkerTexCapacity = 384 :: number
+--[=[ Initial 64B cache-line tile-bin chunk capacity per worker band. ]=]
+RenderConfig.InitialTileBinChunks = 1536 :: number
+--[=[ Initial pre-computed untextured triangle setup slots per worker band. ]=]
+RenderConfig.InitialTileSetupUntex = 768 :: number
+--[=[ Initial pre-computed textured triangle setup slots per worker band. ]=]
+RenderConfig.InitialTileSetupTex = 256 :: number
 
 --[=[ Maximum vertices produced by Sutherland-Hodgman 6-plane guard-band clipping. ]=]
 RenderConfig.MaxClipPolygonVertices = 12 :: number
@@ -88,7 +99,7 @@ RenderConfig.MaxTextureTileRepeat = 8 :: number
 --[=[ Maximum 8-bit texture registry identifier (1..255). ]=]
 RenderConfig.MaxTextureRegistryId = 255 :: number
 --[=[ Number of Clock-LRU pre-shaded texture slots per VM. ]=]
-RenderConfig.ShadedTextureCacheSlots = 32 :: number
+RenderConfig.ShadedTextureCacheSlots = 4 :: number
 --[=[ Redundant Actor broadcast frames when EditableImage or textures change. ]=]
 RenderConfig.TextureSyncBroadcastFrames = 3 :: number
 

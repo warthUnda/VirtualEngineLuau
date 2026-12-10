@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -14,7 +13,7 @@ const BvhConfigs = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild
 
 const EPSILON = BvhConfigs.Epsilon :: number
 const STACK_CAPACITY = 256 :: number
-const TRI_STRIDE = 48 :: number
+const TRI_STRIDE = 36 :: number
 const NODE_STRIDE = 32 :: number
 
 const TraversalStackBuf = buffer.create(STACK_CAPACITY * 4)

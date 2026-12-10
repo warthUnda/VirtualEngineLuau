@@ -4,8 +4,8 @@
 
 --[=[
 	@class PlayerFacade
-	Gameplay-facing facade unifying the local OOP `Player` controller, `PlayerCombatHelper`
-	health sanitization, and multiplayer `PlayerService` ECS/OopLinker bindings.
+	Gameplay-facing facade unifying the shared OOP `Player` simulation/collision controller,
+	`PlayerCombatHelper` health sanitization, and multiplayer `PlayerService` ECS/OopLinker bindings.
 ]=]
 
 -- Services --
@@ -19,6 +19,7 @@ const PlayerFolder = SharedFolder:WaitForChild("SubSystems"):WaitForChild("Playe
 -- Libraries --
 const GameplayConfigs = ReplicatedStorage:WaitForChild("SharedGameplay"):WaitForChild("Configs")
 const PlayerConfig = require(GameplayConfigs:WaitForChild("PlayerConfig"))
+const _PlayerPhysicsConfig = require(GameplayConfigs:WaitForChild("PlayerPhysics"))
 const Collision = require(PlayerFolder:WaitForChild("Collision"))
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const BvhSystem = require(SystemsFolder:WaitForChild("Bvh"))
@@ -33,14 +34,13 @@ export type PlayerRecord = PlayerService.PlayerRecord
 export type RegistryEntry = PlayerService.RegistryEntry
 
 -- Tables --
--- the config table is the facade: assign its variables from a script, then call Apply()
 local Player = PlayerConfig
 Player.HealthChanged = PlayerSystem.HealthChanged
 
 -- Functions --
 
 -- ============================================================================
--- 1. LOCAL OOP PLAYER LIFECYCLE
+-- 1. SHARED OOP PLAYER LIFECYCLE
 -- ============================================================================
 
 --[=[
@@ -87,9 +87,18 @@ end
 	@param Dt number -- Frame delta time in seconds.
 	@param BvhRoot BvhSystem.Node? -- Optional world triangle BVH root.
 	@param Grid HashGridSystem.HashGrid? -- Optional broadphase HashGrid.
+	@param MoveDirection Vector3? -- Optional horizontal movement direction.
+	@param JumpRequested boolean? -- Optional jump request flag.
 ]=]
-function Player.Step(PlayerObj: Player, Dt: number, BvhRoot: BvhSystem.Node?, Grid: HashGridSystem.HashGrid?)
-	PlayerObj:Step(Dt, BvhRoot, Grid)
+function Player.Step(
+	PlayerObj: Player,
+	Dt: number,
+	BvhRoot: BvhSystem.Node?,
+	Grid: HashGridSystem.HashGrid?,
+	MoveDirection: Vector3?,
+	JumpRequested: boolean?
+)
+	PlayerObj:Step(Dt, BvhRoot, Grid, MoveDirection, JumpRequested)
 end
 
 --[=[
@@ -185,10 +194,9 @@ end
 
 --[=[
 	Re-applies `PlayerCollisionRadius` and `SlideSkinWidth` to the running collision code.
-	`MoveSpeed` is read every step. `MaxEntitiesPerReplicationPacket` and `StaticStreamRadius`
-	are read by the server's replication culler every packet.
 ]=]
 function Player.Apply()
 	Collision.Reconfigure()
 end
+
 return Player

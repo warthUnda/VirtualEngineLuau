@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -28,8 +27,10 @@ local HashGridVoxelizer = require(script.HashGridVoxelizer)
 local VOXEL_SIZE = HashGridConfigs.VoxelSize
 local VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
 local BOX_BUFFER_BYTE_SIZE = VOXELS_PER_AXIS * VOXELS_PER_AXIS * VOXELS_PER_AXIS * HashGridConfigs.VoxelStride
+local INITIAL_BOXES = math.min(HashGridConfigs.InitialBoxes or 2048, HashGridConfigs.MaxBoxes)
 local MAX_BOXES = HashGridConfigs.MaxBoxes
 local HASH_CAPACITY = HashGridConfigs.HashCapacity
+local HASH_SLOT_STRIDE = HashGridVoxelizer.HashSlotStride
 local MAX_ENTITIES = EcsConfigs.MaxEntities
 
 -- Tables --
@@ -68,9 +69,9 @@ function HashGrid.new(EcsStorage: EcsTypes.EcsStorageTable?): HashGrid
 		ClassName = "HashGrid",
 		EcsStorage = EcsStorage,
 		BoxCount = 0,
-		HashSlots = buffer.create(HASH_CAPACITY * 4),
-		BoxKeys = buffer.create(MAX_BOXES * 8),
-		VoxelBuffer = buffer.create(MAX_BOXES * BOX_BUFFER_BYTE_SIZE),
+		HashSlots = buffer.create(HASH_CAPACITY * HASH_SLOT_STRIDE),
+		BoxKeys = buffer.create(0),
+		VoxelBuffer = buffer.create(INITIAL_BOXES * BOX_BUFFER_BYTE_SIZE),
 	}, HashGrid)
 
 	LiveGrids[self] = true
@@ -86,7 +87,7 @@ function HashGrid:Clear()
 		return
 	end
 
-	buffer.fill(self.HashSlots, 0, 0, HASH_CAPACITY * 4)
+	buffer.fill(self.HashSlots, 0, 0, HASH_CAPACITY * HASH_SLOT_STRIDE)
 	buffer.fill(self.VoxelBuffer, 0, 0, ActiveBoxes * BOX_BUFFER_BYTE_SIZE)
 	self.BoxCount = 0
 end
@@ -114,10 +115,11 @@ end
 	@return number -- Active chunk count after rebuild
 ]=]
 function HashGrid:Rebuild(EcsStorage: EcsTypes.EcsStorageTable?, EntityLimit: number?): number
-	if buffer.len(self.VoxelBuffer) ~= MAX_BOXES * BOX_BUFFER_BYTE_SIZE then
-		-- layout changed (VoxelsPerAxis), old chunks are meaningless
-		self.VoxelBuffer = buffer.create(MAX_BOXES * BOX_BUFFER_BYTE_SIZE)
-		buffer.fill(self.HashSlots, 0, 0, HASH_CAPACITY * 4)
+	local CurBufLen = buffer.len(self.VoxelBuffer)
+	local MinBytes = INITIAL_BOXES * BOX_BUFFER_BYTE_SIZE
+	if CurBufLen < MinBytes or CurBufLen > MAX_BOXES * BOX_BUFFER_BYTE_SIZE or CurBufLen % BOX_BUFFER_BYTE_SIZE ~= 0 then
+		self.VoxelBuffer = buffer.create(MinBytes)
+		buffer.fill(self.HashSlots, 0, 0, HASH_CAPACITY * HASH_SLOT_STRIDE)
 		self.BoxCount = 0
 	end
 	self:Clear()
@@ -143,7 +145,7 @@ function HashGrid:Rebuild(EcsStorage: EcsTypes.EcsStorageTable?, EntityLimit: nu
 			continue
 		end
 
-		CurrentBoxCount = HashGridVoxelizer.VoxelizeEntity(
+		CurrentBoxCount, VoxelBuffer = HashGridVoxelizer.VoxelizeEntity(
 			EntityId,
 			PositionBuffer,
 			SizeBuffer,
@@ -155,6 +157,7 @@ function HashGrid:Rebuild(EcsStorage: EcsTypes.EcsStorageTable?, EntityLimit: nu
 		)
 	end
 
+	self.VoxelBuffer = VoxelBuffer
 	self.BoxCount = CurrentBoxCount
 	return CurrentBoxCount
 end
@@ -194,8 +197,11 @@ function HashGrid:ReadVoxelAtWorldPosition(WorldPosition: Vector3): number
 	local LocalZ = GlobalZ - GridZ * VOXELS_PER_AXIS
 	local BoxByteBase = (BoxIndex - 1) * BOX_BUFFER_BYTE_SIZE
 	local ByteOffset = BoxByteBase + HashGridVoxelizer.GetVoxelByteOffset(LocalX, LocalY, LocalZ)
-
-	return buffer.readu32(self.VoxelBuffer, ByteOffset)
+	local EntityId = buffer.readu16(self.VoxelBuffer, ByteOffset)
+	if EntityId == 0 then
+		return 0
+	end
+	return HashGridVoxelizer.PackBitfield(EntityId, HashGridVoxelizer.PackVoxelData(LocalX, LocalY, LocalZ))
 end
 
 --[=[
@@ -207,11 +213,12 @@ function HashGrid.Reconfigure()
 	VOXEL_SIZE = HashGridConfigs.VoxelSize
 	VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
 	BOX_BUFFER_BYTE_SIZE = VOXELS_PER_AXIS * VOXELS_PER_AXIS * VOXELS_PER_AXIS * HashGridConfigs.VoxelStride
+	INITIAL_BOXES = math.min(HashGridConfigs.InitialBoxes or 2048, HashGridConfigs.MaxBoxes)
 	HashGridVoxelizer.Reconfigure()
 
 	for Grid: any in pairs(LiveGrids) do
-		Grid.VoxelBuffer = buffer.create(MAX_BOXES * BOX_BUFFER_BYTE_SIZE)
-		buffer.fill(Grid.HashSlots, 0, 0, HASH_CAPACITY * 4)
+		Grid.VoxelBuffer = buffer.create(INITIAL_BOXES * BOX_BUFFER_BYTE_SIZE)
+		buffer.fill(Grid.HashSlots, 0, 0, HASH_CAPACITY * HASH_SLOT_STRIDE)
 		Grid.BoxCount = 0
 		if Grid.EcsStorage ~= nil then
 			Grid:Rebuild(nil, Grid.EcsStorage.EntityCount)

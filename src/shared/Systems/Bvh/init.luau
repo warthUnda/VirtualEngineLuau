@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 -- Services --
@@ -191,15 +190,24 @@ function BVH.raycast(Root: Node, Origin: Vector3, Direction: Vector3, MaxDistanc
 	const Ax = buffer.readf32(TrisBuf, TOff)
 	const Ay = buffer.readf32(TrisBuf, TOff + 4)
 	const Az = buffer.readf32(TrisBuf, TOff + 8)
-	const Bx = Ax + buffer.readf32(TrisBuf, TOff + 12)
-	const By = Ay + buffer.readf32(TrisBuf, TOff + 16)
-	const Bz = Az + buffer.readf32(TrisBuf, TOff + 20)
-	const Cx = Ax + buffer.readf32(TrisBuf, TOff + 24)
-	const Cy = Ay + buffer.readf32(TrisBuf, TOff + 28)
-	const Cz = Az + buffer.readf32(TrisBuf, TOff + 32)
-	local Nx = buffer.readf32(TrisBuf, TOff + 36)
-	local Ny = buffer.readf32(TrisBuf, TOff + 40)
-	local Nz = buffer.readf32(TrisBuf, TOff + 44)
+	const E1x = buffer.readf32(TrisBuf, TOff + 12)
+	const E1y = buffer.readf32(TrisBuf, TOff + 16)
+	const E1z = buffer.readf32(TrisBuf, TOff + 20)
+	const E2x = buffer.readf32(TrisBuf, TOff + 24)
+	const E2y = buffer.readf32(TrisBuf, TOff + 28)
+	const E2z = buffer.readf32(TrisBuf, TOff + 32)
+	const Bx, By, Bz = Ax + E1x, Ay + E1y, Az + E1z
+	const Cx, Cy, Cz = Ax + E2x, Ay + E2y, Az + E2z
+	local Nx = E1y * E2z - E1z * E2y :: number
+	local Ny = E1z * E2x - E1x * E2z :: number
+	local Nz = E1x * E2y - E1y * E2x :: number
+	const NLen = math.sqrt(Nx * Nx + Ny * Ny + Nz * Nz) :: number
+	if NLen > 1e-12 then
+		const InvN = 1 / NLen :: number
+		Nx, Ny, Nz = Nx * InvN, Ny * InvN, Nz * InvN
+	else
+		Nx, Ny, Nz = 0, 1, 0
+	end
 	if (Nx * Dx + Ny * Dy + Nz * Dz) > 0 then
 		Nx, Ny, Nz = -Nx, -Ny, -Nz
 	end

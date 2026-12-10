@@ -18,15 +18,16 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-local ConfigsFolder = SharedFolder:WaitForChild("Configs")
 local SystemsFolder = SharedFolder:WaitForChild("Systems")
 local SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
+local ConfigsFolder = SharedFolder:WaitForChild("Configs")
+local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
 
 local Bvh = require(SystemsFolder:WaitForChild("Bvh"))
 local HashGrid = require(SystemsFolder:WaitForChild("HashGrid"))
 local HashGridConfigs = require(ConfigsFolder:WaitForChild("HashGridConfigs"))
 local Box = require(SubSystemsFolder:WaitForChild("Box"))
-local PlayerPhysicsConfig = require(ReplicatedStorage:WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
+local PlayerPhysicsConfig = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
 
 -- player shape
 local FEET_OFFSET = 3 -- center to feet

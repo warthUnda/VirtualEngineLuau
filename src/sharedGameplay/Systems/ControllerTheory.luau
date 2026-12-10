@@ -25,55 +25,14 @@ const AtmosphereShadowRep = ControllerTheorySystem.AtmosphereShadowRep
 -- Configs --
 export type ControllerSingletonState = typeof(ControllerTheorySystem.State)
 
--- Variables --
-local LastAppliedTargetFps = ControllerTheoryConfig.ControllerTargetFPS :: number
-local LastAppliedTargetFrameTime = ControllerTheoryConfig.ControllerTargetFrameTime :: number
-local LastAppliedHeadroomMs = ControllerTheoryConfig.ControllerHeadroomMs :: number
-local LastAppliedReserveMs = ControllerTheoryConfig.ControllerFreeTimeReserve :: number
-
 -- Tables --
--- the config table is the facade: assign its variables from a script, then call Apply()
 local ControllerTheory = ControllerTheoryConfig
 
 -- Functions --
 
 -- ============================================================================
--- 1. FRAME LIFECYCLE & BUDGET CONTROL
+-- 1. BUDGET CONTROL & STATE
 -- ============================================================================
-
---[=[
-	Initializes the closed-loop frame budget controller.
-]=]
-function ControllerTheory.Initialize()
-	ControllerTheorySystem.Initialize()
-end
-
---[=[
-	Marks the start of a frame and optionally steps the previous frame delta.
-
-	@param TotalFrameDeltaTime number? -- Optional elapsed frame delta time.
-]=]
-function ControllerTheory.BeginFrame(TotalFrameDeltaTime: number?)
-	ControllerTheorySystem.BeginFrame(TotalFrameDeltaTime)
-end
-
---[=[
-	Completes the current frame and updates quality budgets from measured channel timings.
-
-	@param SchedulerDeltaTime number -- Frame scheduler delta time in seconds.
-]=]
-function ControllerTheory.EndFrame(SchedulerDeltaTime: number)
-	ControllerTheorySystem.EndFrame(SchedulerDeltaTime)
-end
-
---[=[
-	Steps the controller directly using `TotalFrameDeltaTime`.
-
-	@param TotalFrameDeltaTime number -- Total frame duration in seconds.
-]=]
-function ControllerTheory.StepController(TotalFrameDeltaTime: number)
-	ControllerTheorySystem.StepController(TotalFrameDeltaTime)
-end
 
 --[=[
 	Resets controller weights, channel scores, budgets, and frame counters to defaults.
@@ -270,40 +229,4 @@ function ControllerTheory.GetUsableFrameTime(): number
 	return ControllerTheorySystem.GetUsableFrameTime()
 end
 
---[=[
-	Pushes the current `ControllerEnabled`, `ControllerTargetFPS` / `ControllerTargetFrameTime`,
-	`ControllerHeadroomMs` / `ControllerFreeTimeReserve` (ms), `ControllerRendererWeight`,
-	`ControllerAtmosphereWeight`, and `ControllerWorkerEntitiesEnabled` values into the running controller.
-]=]
-function ControllerTheory.Apply()
-	ControllerTheorySystem.SetEnabled(ControllerTheoryConfig.ControllerEnabled)
-
-	if ControllerTheoryConfig.ControllerTargetFPS ~= LastAppliedTargetFps then
-		const NextFps = math.max(1, ControllerTheoryConfig.ControllerTargetFPS :: number) :: number
-		ControllerTheoryConfig.ControllerTargetFrameTime = 1 / NextFps
-		ControllerTheorySystem.SetTargetFps(NextFps)
-	elseif ControllerTheoryConfig.ControllerTargetFrameTime ~= LastAppliedTargetFrameTime then
-		const NextFrameTime = math.max(1e-4, ControllerTheoryConfig.ControllerTargetFrameTime :: number) :: number
-		ControllerTheoryConfig.ControllerTargetFPS = 1 / NextFrameTime
-		ControllerTheorySystem.SetTargetFrameTime(NextFrameTime)
-	else
-		ControllerTheorySystem.SetTargetFps(ControllerTheoryConfig.ControllerTargetFPS)
-	end
-	LastAppliedTargetFps = ControllerTheoryConfig.ControllerTargetFPS
-	LastAppliedTargetFrameTime = ControllerTheoryConfig.ControllerTargetFrameTime
-
-	local NextHeadroomMs = ControllerTheoryConfig.ControllerHeadroomMs :: number
-	if ControllerTheoryConfig.ControllerHeadroomMs ~= LastAppliedHeadroomMs then
-		ControllerTheoryConfig.ControllerFreeTimeReserve = NextHeadroomMs
-	elseif ControllerTheoryConfig.ControllerFreeTimeReserve ~= LastAppliedReserveMs then
-		NextHeadroomMs = ControllerTheoryConfig.ControllerFreeTimeReserve
-		ControllerTheoryConfig.ControllerHeadroomMs = NextHeadroomMs
-	end
-	LastAppliedHeadroomMs = NextHeadroomMs
-	LastAppliedReserveMs = NextHeadroomMs
-	ControllerTheorySystem.SetHeadroomMs(NextHeadroomMs)
-
-	ControllerTheorySystem.ApplyConfigWeights()
-	RenderingRep.SetWorkerEntitiesEnabled(ControllerTheoryConfig.ControllerWorkerEntitiesEnabled)
-end
 return ControllerTheory

@@ -4,8 +4,9 @@
 
 --[=[
 	@class SharedGameplayClientFacadesSpec
-	Client-side TestEZ specification verifying `SharedGameplay` facades for headless
-	rendering, camera, player, game objects, BVH, HashGrid, and Box queries.
+	Client-side TestEZ specification verifying `ClientGameplay` client-exclusive facades
+	(`Render`, `Camera`), `Client.Replication` client sync helpers (`ClientObserverSync`,
+	`PlayerClientSync`), and cross-facade integration with `SharedGameplay` facades.
 ]=]
 
 return function()
@@ -19,32 +20,45 @@ return function()
 	const expect = SpecEnv.expect
 
 	-- Services --
+	const Players = game:GetService("Players") :: Players
 	const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
 	-- Static References --
 	const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 	const SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
+	const PlayerScripts = (Players.LocalPlayer :: Player):WaitForChild("PlayerScripts")
+	const ClientFolder = PlayerScripts:WaitForChild("Client")
+	const ClientGameplay = PlayerScripts:WaitForChild("ClientGameplay")
+	const ClientSystemsFacades = ClientGameplay:WaitForChild("Systems")
+	const ClientSubSystemsFacades = ClientGameplay:WaitForChild("SubSystems")
 	const SystemsFacades = SharedGameplay:WaitForChild("Systems")
 	const SubSystemsFacades = SharedGameplay:WaitForChild("SubSystems")
 
 	-- Libraries --
-	const RenderFacade = require(SystemsFacades:WaitForChild("Render"))
+	const RenderFacade = require(ClientSystemsFacades:WaitForChild("Render"))
+	const CameraFacade = require(ClientSubSystemsFacades:WaitForChild("Camera"))
+
 	const BvhFacade = require(SystemsFacades:WaitForChild("Bvh"))
 	const HashGridFacade = require(SystemsFacades:WaitForChild("HashGrid"))
 	const ControllerTheoryFacade = require(SystemsFacades:WaitForChild("ControllerTheory"))
 	const ReplicationFacade = require(SystemsFacades:WaitForChild("Replication"))
 
-	const CameraFacade = require(SubSystemsFacades:WaitForChild("Camera"))
 	const GameObjectFacade = require(SubSystemsFacades:WaitForChild("GameObject"))
 	const PlayerFacade = require(SubSystemsFacades:WaitForChild("Player"))
 	const OopLinkerFacade = require(SubSystemsFacades:WaitForChild("OopLinker"))
 	const BoxFacade = require(SubSystemsFacades:WaitForChild("Box"))
 
-	const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
-	const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
+	const ClientObserverSync = require(ClientFolder:WaitForChild("Replication"):WaitForChild("ClientObserverSync"))
+	const PlayerClientSync = require(ClientFolder:WaitForChild("Replication"):WaitForChild("PlayerClientSync"))
+	const PlayerInput = require(ClientFolder:WaitForChild("PlayerInput"))
 
-	describe("SharedGameplay Client Facade Integration", function()
-		it("renders an isolated scene through the Render facade without workers", function()
+	const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
+	const ComponentLibrary =
+		require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
+
+	-- Functions --
+	describe("ClientGameplay & SharedGameplay Facade Integration", function()
+		it("renders an isolated scene through the client Render facade without workers", function()
 			const IsolatedStorage = SettingsComponent.CreateStorage(8)
 			const EntityId = SettingsComponent.AllocateEntity(IsolatedStorage)
 			ComponentLibrary.AddSettingsComponent(EntityId, IsolatedStorage)
@@ -76,7 +90,7 @@ return function()
 			HostFolder:Destroy()
 		end)
 
-		it("integrates Player, GameObject, OopLinker, Bvh, HashGrid, and Box facades", function()
+		it("integrates SharedGameplay spatial/OOP facades with ClientGameplay Camera, PlayerInput, and client replication helpers", function()
 			const Storage = SettingsComponent.CreateStorage(8)
 			const FloorId = SettingsComponent.AllocateEntity(Storage)
 			ComponentLibrary.AddSettingsComponent(FloorId, Storage)
@@ -95,24 +109,48 @@ return function()
 			HashGridFacade.Rebuild(Grid, Storage, 1)
 			expect(BoxFacade.HasPartsInRadius(Vector3.new(0, 0, 0), 4, Grid)).to.equal(true)
 
-			const Linker = OopLinkerFacade.New(nil, true)
+			const Linker = OopLinkerFacade.New(Storage, true)
 			const Enemy = GameObjectFacade.NewEnemy({ Position = Vector3.new(0, 4, -12) })
 			OopLinkerFacade.AddStandalone(Linker, Enemy)
 
 			const PlayerObj = PlayerFacade.New(true)
 			PlayerFacade.Initialize(PlayerObj, Vector3.new(0, 4, 0))
+			PlayerFacade.Step(PlayerObj, 0.016, BvhRoot, Grid, PlayerInput.step(), false)
 			const CanSee = GameObjectFacade.HasLineOfSight(PlayerObj:GetEyePosition(), Enemy:GetPosition(), 100, BvhRoot)
 			expect(CanSee).to.equal(true)
 
 			expect(type(ReplicationFacade.IsEnabled())).to.equal("boolean")
 			expect(ControllerTheoryFacade.GetRendererScore() >= 1).to.equal(true)
 			expect(CameraFacade.GetActiveCamera()).to.be.ok()
+			expect(type(ClientObserverSync.StepObserverSync)).to.equal("function")
+			expect(type(PlayerClientSync.ApplyRegistryEntries)).to.equal("function")
+			expect(type(PlayerClientSync.SyncLocalPlayerEntity)).to.equal("function")
 
 			OopLinkerFacade.ReleaseStandalone(Linker, Enemy)
 			Enemy:Destroy()
 			PlayerFacade.Shutdown(PlayerObj)
 			OopLinkerFacade.Destroy(Linker)
 			HashGridFacade.Destroy(Grid)
+		end)
+
+		it("exposes client Render and Camera facades and config variables", function()
+			const Cam = CameraFacade.New(CFrame.new(2, 4, 6), 80)
+			expect(CameraFacade.GetFOV(Cam)).to.equal(80)
+			Cam:Destroy()
+
+			const PrevRecompute, PrevInterval = RenderFacade.GetShadowBudget()
+			RenderFacade.SetShadowBudget(12, 10)
+			const NextRecompute, NextInterval = RenderFacade.GetShadowBudget()
+			expect(NextRecompute).to.equal(12)
+			expect(NextInterval).to.equal(10)
+			RenderFacade.SetShadowBudget(PrevRecompute, PrevInterval)
+
+			const StudsId = RenderFacade.GetTextureIdByName("studs")
+			expect(StudsId > 0).to.equal(true)
+			expect(RenderFacade.GetTextureBuffer(StudsId)).to.be.ok()
+
+			expect(RenderFacade.RenderTargetFPS).to.equal(0)
+			expect(CameraFacade.CameraLookSensitivity > 0).to.equal(true)
 		end)
 	end)
 end

@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -16,7 +15,6 @@ const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTyp
 const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
 const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 const PlayerServiceHelper = require(script:WaitForChild("PlayerServiceHelper"))
-const PlayerClientSync = require(script:WaitForChild("PlayerClientSync"))
 
 const DEFAULT_SPAWN = PlayerConfig.PlayerDefaultSpawnPosition :: Vector3
 
@@ -174,24 +172,6 @@ function PlayerService.ApplyStatePayload(PlayerInstance: any, PayloadBuffer: buf
 	if not Record or not Record.Active then return false end
 	Record:UpdateTransform(Storage, PosX, PosY, PosZ, LookX, LookZ)
 	return true
-end
-
-function PlayerService.ApplyRegistryEntries(
-	Entries: { RegistryEntry }, Storage: EcsTypes.EcsStorageTable, Linker: any?, LocalUserIdOverride: number?
-)
-	PlayerClientSync.ApplyRegistryEntries(
-		RecordsByUserId, RecordsByOopId, PlayerService.FromRegistryEntry,
-		Entries, Storage, Linker or Storage.OopLinker, LocalUserIdOverride
-	)
-end
-
-function PlayerService.SyncLocalPlayerEntity(
-	IsVisible: boolean, PosX: number, PosY: number, PosZ: number, LookX: number, LookZ: number,
-	Storage: EcsTypes.EcsStorageTable, Linker: any?, LocalUserIdOverride: number?
-): boolean
-	return PlayerClientSync.SyncLocalPlayerEntity(
-		RecordsByUserId, IsVisible, PosX, PosY, PosZ, LookX, LookZ, Storage, Linker or Storage.OopLinker, LocalUserIdOverride
-	)
 end
 
 function PlayerService.GetPlayerRecord(PlayerInstance: any): PlayerRecord?

@@ -3,11 +3,10 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-local ConfigsFolder = SharedFolder:WaitForChild("Configs")
-local SystemsFolder = SharedFolder:WaitForChild("Systems")
+local SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
 
-local Bvh = require(SystemsFolder:WaitForChild("Bvh"))
-local Configs = require(game:GetService("ReplicatedStorage"):WaitForChild("SharedGameplay"):WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
+local Bvh = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Bvh"))
+local Configs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("PlayerPhysics"))
 
 local PlayerPhysics = {}
 

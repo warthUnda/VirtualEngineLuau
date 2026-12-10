@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -29,8 +28,7 @@ const PLANE_TAG = EcsConfigs.PlaneCollectionTag :: string
 const Storage = SettingsComponent.CreateStorage(MAX_ENTITIES)
 const Linker = OopLinker.new(Storage)
 const StaticFlags = buffer.create(MAX_ENTITIES)
-const PartToId = {} :: { [BasePart]: number }
-const MovingParts = {} :: { { Part: BasePart, Id: number } }
+const PartToId = (setmetatable({}, { __mode = "k" }) :: any) :: { [BasePart]: number }
 
 local ServerEcsStorage = {
 	Storage = Storage,
@@ -120,13 +118,28 @@ function ServerEcsStorage.RegisterPart(Inst: Instance): number
 	ComponentLibrary.AddSizeComponent(ShapeSize, Id, Storage)
 	ComponentLibrary.AddVisualComponent(R, G, B, Id, Storage, Alpha)
 	SettingsComponent.MarkDirty(Id, Storage)
-
-	if not Inst.Anchored then
-		table.insert(MovingParts, { Part = Inst, Id = Id })
-	end
 	return Id
 end
 
+--[=[
+	Explicitly frees an active server ECS entity slot by 1-based `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@return boolean -- True if freed.
+]=]
+function ServerEcsStorage.FreeEntity(Id: number): boolean
+	if Id < 1 or Id > (Storage.EntityCount or 0) then
+		return false
+	end
+	buffer.writeu8(StaticFlags, Id - 1, 0)
+	return SettingsComponent.FreeEntity(Id, Storage)
+end
+
+--[=[
+	Populates server ECS storage from `workspace:GetDescendants()`.
+
+	@return number -- High-water entity count.
+]=]
 function ServerEcsStorage.PopulateFromWorkspace(): number
 	for _, Descendant: Instance in ipairs(workspace:GetDescendants()) do
 		ServerEcsStorage.RegisterPart(Descendant)
@@ -134,25 +147,10 @@ function ServerEcsStorage.PopulateFromWorkspace(): number
 	return Storage.EntityCount or 0
 end
 
+--[=[
+	Retained as a zero-cost no-op: server ECS entities are untied from workspace part movement.
+]=]
 function ServerEcsStorage.StepMovingParts()
-	for Index = #MovingParts, 1, -1 do
-		const Entry = MovingParts[Index]
-		const Part = Entry.Part
-		if PartToId[Part] ~= Entry.Id then
-			table.remove(MovingParts, Index)
-		elseif Part.Parent == nil then
-			PartToId[Part] = nil
-			buffer.writeu8(StaticFlags, Entry.Id - 1, 0)
-			SettingsComponent.FreeEntity(Entry.Id, Storage)
-			table.remove(MovingParts, Index)
-		else
-			const _, _, ShapeRight, ShapeUp, ShapeLook = getPartLayout(Part)
-			ComponentLibrary.AddPositionComponent(Part.Position, Entry.Id, Storage)
-			ComponentLibrary.AddOrientationComponent(Part.Orientation, Entry.Id, Storage)
-			ComponentLibrary.AddDirectionComponent(ShapeRight, ShapeUp, ShapeLook, Entry.Id, Storage)
-			SettingsComponent.MarkDirty(Entry.Id, Storage)
-		end
-	end
 end
 
 function ServerEcsStorage.GetStorage(): EcsTypes.EcsStorageTable

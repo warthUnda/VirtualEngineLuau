@@ -4,9 +4,9 @@
 
 --[=[
 	@class SharedGameplayFacadesSpec
-	TestEZ specification for the `SharedGameplay` facade modules covering main systems
-	(`Bvh`, `HashGrid`, `Render`, `Replication`, `ControllerTheory`) and subsystems
-	(`Camera`, `GameObject`, `Player`, `OopLinker`, `Box`).
+	TestEZ specification for the `SharedGameplay` facade modules accessible to both Server
+	and Client covering systems (`Bvh`, `HashGrid`, `Replication`, `ControllerTheory`)
+	and subsystems (`GameObject`, `Player`, `OopLinker`, `Box`).
 ]=]
 
 return function()
@@ -31,22 +31,19 @@ return function()
 	-- Libraries --
 	const BvhFacade = require(SystemsFacades:WaitForChild("Bvh"))
 	const HashGridFacade = require(SystemsFacades:WaitForChild("HashGrid"))
-	const RenderFacade = require(SystemsFacades:WaitForChild("Render"))
 	const ReplicationFacade = require(SystemsFacades:WaitForChild("Replication"))
 	const ControllerTheoryFacade = require(SystemsFacades:WaitForChild("ControllerTheory"))
 
-	const CameraFacade = require(SubSystemsFacades:WaitForChild("Camera"))
 	const GameObjectFacade = require(SubSystemsFacades:WaitForChild("GameObject"))
 	const PlayerFacade = require(SubSystemsFacades:WaitForChild("Player"))
 	const OopLinkerFacade = require(SubSystemsFacades:WaitForChild("OopLinker"))
 	const BoxFacade = require(SubSystemsFacades:WaitForChild("Box"))
 
 	const SettingsComponent = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"))
-	const ComponentLibrary = require(SharedFolder:WaitForChild("Systems"):WaitForChild("Ecs"):WaitForChild("ComponentLibrary"))
 	const TestHelper = require(script.Parent.Parent:WaitForChild("TestHelper"))
 
 	-- Functions --
-	describe("SharedGameplay Main System Facades", function()
+	describe("SharedGameplay Shared System Facades", function()
 		it("exposes Bvh build, raycast, line-of-sight, wall distance, and ground height queries", function()
 			const FloorA = BvhFacade.NewTriangle(Vector3.new(-20, 0, -20), Vector3.new(20, 0, -20), Vector3.new(20, 0, 20))
 			const FloorB = BvhFacade.NewTriangle(Vector3.new(-20, 0, -20), Vector3.new(20, 0, 20), Vector3.new(-20, 0, 20))
@@ -146,9 +143,14 @@ return function()
 			expect(Snapshot).to.be.ok()
 		end)
 
-		it("exposes ControllerTheory state, scores, weights, and resolution scaling", function()
+		it("exposes ControllerTheory state, scores, weights, and resolution scaling without lifecycle/Apply helpers", function()
+			expect((ControllerTheoryFacade :: any).Initialize).to.equal(nil)
+			expect((ControllerTheoryFacade :: any).BeginFrame).to.equal(nil)
+			expect((ControllerTheoryFacade :: any).EndFrame).to.equal(nil)
+			expect((ControllerTheoryFacade :: any).StepController).to.equal(nil)
+			expect((ControllerTheoryFacade :: any).Apply).to.equal(nil)
+
 			const PrevEnabled = ControllerTheoryFacade.IsEnabled()
-			ControllerTheoryFacade.Initialize()
 			ControllerTheoryFacade.SetEnabled(true)
 
 			const Score = ControllerTheoryFacade.GetRendererScore()
@@ -167,41 +169,9 @@ return function()
 
 			ControllerTheoryFacade.SetEnabled(PrevEnabled)
 		end)
-
-		it("exposes Render facade for texture queries, shadow budget, and headless renderer", function()
-			const PrevRecompute, PrevInterval = RenderFacade.GetShadowBudget()
-			RenderFacade.SetShadowBudget(12, 10)
-			const NextRecompute, NextInterval = RenderFacade.GetShadowBudget()
-			expect(NextRecompute).to.equal(12)
-			expect(NextInterval).to.equal(10)
-			RenderFacade.SetShadowBudget(PrevRecompute, PrevInterval)
-
-			const StudsId = RenderFacade.GetTextureIdByName("studs")
-			expect(StudsId > 0).to.equal(true)
-			expect(RenderFacade.GetTextureBuffer(StudsId)).to.be.ok()
-			expect(RenderFacade.GetTextureUrl(StudsId)).to.equal("procedural://studs")
-
-			const RendererObj = RenderFacade.NewRenderer({ Width = 32, Height = 32, MatchViewportAspect = false })
-			expect(RendererObj.Width).to.equal(32)
-			RenderFacade.DestroyRenderer(RendererObj)
-		end)
 	end)
 
-	describe("SharedGameplay SubSystem Facades", function()
-		it("exposes Camera facade for isolated camera creation and basis inspection", function()
-			const Cam = CameraFacade.New(CFrame.new(2, 4, 6), 80)
-			expect(CameraFacade.GetFOV(Cam)).to.equal(80)
-			CameraFacade.SetFOV(90, Cam)
-			expect(CameraFacade.GetFOV(Cam)).to.equal(90)
-
-			const TargetCF = CFrame.new(10, 5, -3)
-			CameraFacade.SetCFrame(TargetCF, Cam)
-			expect((CameraFacade.GetCFrame(Cam).Position - Vector3.new(10, 5, -3)).Magnitude).to.be.near(0, 1e-4)
-			expect(CameraFacade.GetLookVector()).to.be.ok()
-			expect(CameraFacade.GetPosition()).to.be.ok()
-			Cam:Destroy()
-		end)
-
+	describe("SharedGameplay Shared SubSystem Facades", function()
 		it("exposes OopLinker facade for ECS linking, standalone objects, and IsA checks", function()
 			const Storage = TestHelper.CreateTestStorage(16)
 			const Linker = OopLinkerFacade.New(Storage, true)
@@ -257,7 +227,7 @@ return function()
 			Enemy:Destroy()
 		end)
 
-		it("exposes Player facade for isolated player lifecycle, health, and combat helpers", function()
+		it("exposes Player facade for isolated player lifecycle, health, combat helpers, and ECS registration", function()
 			const PlayerObj = PlayerFacade.New(true)
 			PlayerFacade.Initialize(PlayerObj, Vector3.new(0, 10, 0))
 			expect(PlayerObj:IsAlive()).to.equal(true)
@@ -311,65 +281,46 @@ return function()
 	end)
 
 	describe("SharedGameplay Config Variables", function()
-		it("ControllerTheory writes target FPS, headroom, and reserve in milliseconds and applies them live", function()
+		it("ControllerTheory updates target FPS, frame time, headroom, weights, and enabled state live", function()
 			const State = ControllerTheoryFacade.GetState()
-			const PrevTargetFps = ControllerTheoryFacade.ControllerTargetFPS
-			const PrevTargetFrameTime = ControllerTheoryFacade.ControllerTargetFrameTime
-			const PrevHeadroom = ControllerTheoryFacade.ControllerHeadroomMs
-			const PrevReserve = ControllerTheoryFacade.ControllerFreeTimeReserve
-			const PrevRenderer = ControllerTheoryFacade.ControllerRendererWeight
-			const PrevAtmosphere = ControllerTheoryFacade.ControllerAtmosphereWeight
-			const PrevEnabled = ControllerTheoryFacade.ControllerEnabled
+			const PrevTargetFrameTime = State.TargetFrameTime
+			const PrevHeadroomMs = State.Headroom * 1000
+			const PrevRendererWeight = State.Weights.Renderer
+			const PrevAtmosphereWeight = State.Weights.Atmosphere
+			const PrevEnabled = ControllerTheoryFacade.IsEnabled()
 
-			expect(PrevTargetFps).to.equal(40)
-			expect(PrevTargetFrameTime).to.be.near(0.025, 1e-9)
-			expect(PrevHeadroom).to.equal(2)
-
-			ControllerTheoryFacade.ControllerTargetFPS = 50
-			ControllerTheoryFacade.ControllerHeadroomMs = 6
-			ControllerTheoryFacade.Apply()
+			ControllerTheoryFacade.SetTargetFps(50)
+			ControllerTheoryFacade.SetHeadroomMs(6)
 			expect(State.TargetFrameTime).to.be.near(0.020, 1e-9)
 			expect(State.Headroom).to.be.near(0.006, 1e-9)
 			expect(State.FreeTimeReserve).to.be.near(0.006, 1e-9)
 			expect(State.UsableFrameTime).to.be.near(0.014, 1e-9)
 			expect(ControllerTheoryFacade.GetUsableFrameTime()).to.be.near(0.014, 1e-9)
 
-			ControllerTheoryFacade.ControllerTargetFrameTime = 0.025
-			ControllerTheoryFacade.Apply()
+			ControllerTheoryFacade.SetTargetFrameTime(0.025)
 			expect(State.TargetFrameTime).to.be.near(0.025, 1e-9)
-			expect(ControllerTheoryFacade.ControllerTargetFPS).to.be.near(40, 1e-6)
 
-			ControllerTheoryFacade.ControllerFreeTimeReserve = 4
-			ControllerTheoryFacade.Apply()
-			expect(ControllerTheoryFacade.ControllerFreeTimeReserve).to.equal(4)
+			ControllerTheoryFacade.SetHeadroomMs(4)
 			expect(State.FreeTimeReserve).to.be.near(0.004, 1e-9)
 			expect(State.Headroom).to.be.near(0.004, 1e-9)
 			expect(State.UsableFrameTime).to.be.near(0.021, 1e-9)
 
-			ControllerTheoryFacade.ControllerRendererWeight = 3
-			ControllerTheoryFacade.ControllerAtmosphereWeight = 1
-			ControllerTheoryFacade.Apply()
+			ControllerTheoryFacade.SetWeights(3, 1)
 			expect(State.Weights.Renderer).to.be.near(0.75, 1e-6)
 			expect(State.Weights.Atmosphere).to.be.near(0.25, 1e-6)
 
-			ControllerTheoryFacade.ControllerEnabled = true
-			ControllerTheoryFacade.Apply()
+			ControllerTheoryFacade.SetEnabled(true)
 			expect(ControllerTheoryFacade.IsEnabled()).to.equal(true)
-			ControllerTheoryFacade.ControllerEnabled = false
-			ControllerTheoryFacade.Apply()
+			ControllerTheoryFacade.SetEnabled(false)
 			expect(ControllerTheoryFacade.IsEnabled()).to.equal(false)
 
-			ControllerTheoryFacade.ControllerTargetFPS = PrevTargetFps
-			ControllerTheoryFacade.ControllerTargetFrameTime = PrevTargetFrameTime
-			ControllerTheoryFacade.ControllerHeadroomMs = PrevHeadroom
-			ControllerTheoryFacade.ControllerFreeTimeReserve = PrevReserve
-			ControllerTheoryFacade.ControllerRendererWeight = PrevRenderer
-			ControllerTheoryFacade.ControllerAtmosphereWeight = PrevAtmosphere
-			ControllerTheoryFacade.ControllerEnabled = PrevEnabled
-			ControllerTheoryFacade.Apply()
+			ControllerTheoryFacade.SetTargetFrameTime(PrevTargetFrameTime)
+			ControllerTheoryFacade.SetHeadroomMs(PrevHeadroomMs)
+			ControllerTheoryFacade.SetWeights(PrevRendererWeight, PrevAtmosphereWeight)
+			ControllerTheoryFacade.SetEnabled(PrevEnabled)
 		end)
 
-		it("HashGrid re-lays out live grids when VoxelSize or VoxelsPerAxis change", function()
+		it("HashGrid re-lays out live grids when VoxelSize or VoxelsPerAxis change and Player exposes config variables", function()
 			const PrevSize = HashGridFacade.VoxelSize
 			const PrevAxis = HashGridFacade.VoxelsPerAxis
 			const Storage = TestHelper.CreateTestStorage(8)
@@ -379,48 +330,22 @@ return function()
 
 			HashGridFacade.VoxelsPerAxis = 8
 			HashGridFacade.VoxelSize = 2
+			HashGridFacade.Apply()
 			expect(HashGridFacade.GetBoxSize()).to.equal(16)
 			expect(HashGridFacade.ReadEntityIdAtWorldPosition(Grid, Vector3.new(0, 4, 0))).to.equal(EntityId)
 			expect(#HashGridFacade.GetPartsInBounds(Grid, Vector3.new(0, 4, 0), 5)).to.equal(1)
 
 			HashGridFacade.VoxelsPerAxis = PrevAxis
 			HashGridFacade.VoxelSize = PrevSize
+			HashGridFacade.Apply()
 			expect(HashGridFacade.GetBoxSize()).to.equal(PrevSize * PrevAxis)
 			expect(HashGridFacade.ReadEntityIdAtWorldPosition(Grid, Vector3.new(0, 4, 0))).to.equal(EntityId)
 			HashGridFacade.Destroy(Grid)
-		end)
-
-		it("Render, Camera and Player expose config variables", function()
-			expect(RenderFacade.RenderTargetFPS).to.equal(0)
-			expect(RenderFacade.RenderWidth >= 800).to.equal(true)
-			expect(RenderFacade.RenderHeight >= 600).to.equal(true)
-			expect(RenderFacade.ShadowMaxCasters >= 1).to.equal(true)
-			expect(RenderFacade.ShadowDistance >= 180).to.equal(true)
-			expect(RenderFacade.ShadowMaxReceivers >= 8).to.equal(true)
-			const PrevBvh = RenderFacade.UseBvhCulling
-			RenderFacade.UseBvhCulling = not PrevBvh
-			expect(RenderFacade.UseBvhCulling).to.equal(not PrevBvh)
-			RenderFacade.UseBvhCulling = PrevBvh
-
-			const PrevFar = RenderFacade.CullingFarClip
-			RenderFacade.CullingFarClip = 150
-			expect(RenderFacade.CullingFarClip).to.equal(150)
-			RenderFacade.CullingFarClip = PrevFar
-
-			const PrevSens = CameraFacade.CameraLookSensitivity
-			CameraFacade.CameraLookSensitivity = 0.005
-			expect(CameraFacade.CameraLookSensitivity).to.equal(0.005)
-			CameraFacade.CameraLookSensitivity = PrevSens
 
 			const PrevSpeed = PlayerFacade.MoveSpeed
 			PlayerFacade.MoveSpeed = 24
 			expect(PlayerFacade.MoveSpeed).to.equal(24)
 			PlayerFacade.MoveSpeed = PrevSpeed
-
-			const PrevRadius = PlayerFacade.PlayerCollisionRadius
-			PlayerFacade.PlayerCollisionRadius = 2
-			expect(PlayerFacade.PlayerCollisionRadius).to.equal(2)
-			PlayerFacade.PlayerCollisionRadius = PrevRadius
 			expect(PlayerFacade.SlideSkinWidth >= 0).to.equal(true)
 			expect(PlayerFacade.MaxEntitiesPerReplicationPacket >= 1).to.equal(true)
 			expect(PlayerFacade.StaticStreamRadius >= 0).to.equal(true)

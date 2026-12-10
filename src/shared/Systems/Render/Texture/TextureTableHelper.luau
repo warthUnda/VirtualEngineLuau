@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -15,6 +14,10 @@ const RenderConfig =
 	require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Configs"):WaitForChild("RenderConfig"))
 
 const TEXTURE_SIZE = RenderConfig.TextureSize :: number
+
+-- Buffers
+local ResampleSrcXBuf = buffer.create(TEXTURE_SIZE * 4) :: buffer
+local ResampleSrcXCap = TEXTURE_SIZE :: number
 
 local TextureTableHelper = {}
 
@@ -86,16 +89,32 @@ function TextureTableHelper.ResampleTextureBuffer(
 
 	const ScaleX = SourceWidth / SafeTargetSize :: number
 	const ScaleY = SourceHeight / SafeTargetSize :: number
+	if SafeTargetSize > ResampleSrcXCap then
+		ResampleSrcXBuf = buffer.create(SafeTargetSize * 4)
+		ResampleSrcXCap = SafeTargetSize
+	end
+	const SrcXOffBuf = ResampleSrcXBuf
+	for DestX = 0, SafeTargetSize - 1 do
+		buffer.writeu32(SrcXOffBuf, DestX * 4, math.min(SourceWidth - 1, math.floor(DestX * ScaleX)) * 4)
+	end
 
+	const UnrollLim = (SafeTargetSize - 4) * 4 :: number
+	const LastByte = (SafeTargetSize - 1) * 4 :: number
 	for DestY = 0, SafeTargetSize - 1 do
 		const SourceY = math.min(SourceHeight - 1, math.floor(DestY * ScaleY)) :: number
 		const SourceRowOffset = SourceY * SourceWidth * 4 :: number
 		const DestRowOffset = DestY * SafeTargetSize * 4 :: number
-
-		for DestX = 0, SafeTargetSize - 1 do
-			const SourceX = math.min(SourceWidth - 1, math.floor(DestX * ScaleX)) :: number
-			const Texel = buffer.readu32(SourceBuffer, SourceRowOffset + SourceX * 4) :: number
-			buffer.writeu32(DestBuffer, DestRowOffset + DestX * 4, Texel)
+		local XOff = 0 :: number
+		while XOff <= UnrollLim do
+			buffer.writeu32(DestBuffer, DestRowOffset + XOff, buffer.readu32(SourceBuffer, SourceRowOffset + buffer.readu32(SrcXOffBuf, XOff)))
+			buffer.writeu32(DestBuffer, DestRowOffset + XOff + 4, buffer.readu32(SourceBuffer, SourceRowOffset + buffer.readu32(SrcXOffBuf, XOff + 4)))
+			buffer.writeu32(DestBuffer, DestRowOffset + XOff + 8, buffer.readu32(SourceBuffer, SourceRowOffset + buffer.readu32(SrcXOffBuf, XOff + 8)))
+			buffer.writeu32(DestBuffer, DestRowOffset + XOff + 12, buffer.readu32(SourceBuffer, SourceRowOffset + buffer.readu32(SrcXOffBuf, XOff + 12)))
+			XOff += 16
+		end
+		while XOff <= LastByte do
+			buffer.writeu32(DestBuffer, DestRowOffset + XOff, buffer.readu32(SourceBuffer, SourceRowOffset + buffer.readu32(SrcXOffBuf, XOff)))
+			XOff += 4
 		end
 	end
 

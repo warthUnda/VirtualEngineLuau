@@ -23,6 +23,7 @@ const ReplicationCodec = require(SystemsFolder:WaitForChild("Replication"):WaitF
 const ViewObserverCodec = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Culling"):WaitForChild("ViewObserverCodec"))
 const PlayerService = require(SubSystemsFolder:WaitForChild("Player"):WaitForChild("PlayerService"))
 const InputValidator = require(ServerFolder:WaitForChild("InputValidator"))
+const Replicator = require(ServerFolder:WaitForChild("Replication"))
 
 return function()
 	describe("ReplicationCodec binary delta encoding & handedness", function()
@@ -187,6 +188,26 @@ return function()
 			expect(InputValidator.GetValidDirection(Vector3.new(5, 0, 0))).to.equal(nil)
 			expect(InputValidator.IsValidBufferSize(buffer.create(20), 20)).to.equal(true)
 			expect(InputValidator.IsValidBufferSize(buffer.create(12), 20)).to.equal(false)
+		end)
+
+		it("binds pre-created ReplicatedStorage.CoreEvents remotes and exposes Start as Replicator's only function", function()
+			const CoreEvents = ReplicatedStorage:FindFirstChild("CoreEvents")
+			expect(CoreEvents ~= nil).to.equal(true)
+			if CoreEvents then
+				expect(CoreEvents:FindFirstChild("ReplicateEntitiesEvent") ~= nil).to.equal(true)
+				expect(CoreEvents:FindFirstChild("ObserverStateEvent") ~= nil).to.equal(true)
+				expect(CoreEvents:FindFirstChild("TextureSyncEvent") ~= nil).to.equal(true)
+				expect(CoreEvents:FindFirstChild("PlayerStateEvent") ~= nil).to.equal(true)
+				expect(CoreEvents:FindFirstChild("PlayerRegistryEvent") ~= nil).to.equal(true)
+			end
+
+			local ExportCount = 0 :: number
+			for Key, Value in pairs(Replicator :: { [string]: any }) do
+				ExportCount += 1
+				expect(Key).to.equal("Start")
+				expect(type(Value)).to.equal("function")
+			end
+			expect(ExportCount).to.equal(1)
 		end)
 	end)
 end

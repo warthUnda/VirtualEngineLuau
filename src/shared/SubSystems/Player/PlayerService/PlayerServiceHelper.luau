@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -32,7 +31,30 @@ export type RegistryEntry = {
 	ColorB: number,
 }
 
+-- Variables --
+local CachedSpawnPosition: Vector3? = nil
+
+-- Tables --
 local PlayerServiceHelper = {}
+
+local function resolveInitialSpawn(): Vector3
+	const Spawn = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
+	if Spawn then
+		const Computed = Vector3.new(
+			Spawn.Position.X,
+			Spawn.Position.Y + Spawn.Size.Y * 0.5 + PLAYER_SIZE.Y * 0.5 + 0.1,
+			Spawn.Position.Z
+		)
+		CachedSpawnPosition = Computed
+		return Computed
+	end
+	if CachedSpawnPosition ~= nil then
+		return CachedSpawnPosition
+	end
+	return DEFAULT_SPAWN
+end
+
+resolveInitialSpawn()
 
 function PlayerServiceHelper.ComputeHorizontalBasis(LookX: number, LookZ: number): (Vector3, Vector3, Vector3)
 	const MagSq = LookX * LookX + LookZ * LookZ :: number
@@ -55,13 +77,8 @@ function PlayerServiceHelper.ExtractInitialSeed(
 	const UserId = if type(PlayerInstance.UserId) == "number" then PlayerInstance.UserId else 0 :: number
 	const PlayerName = if type(PlayerInstance.Name) == "string" then PlayerInstance.Name else "Player" :: string
 
-	local PosX, PosY, PosZ = DEFAULT_SPAWN.X, DEFAULT_SPAWN.Y, DEFAULT_SPAWN.Z
-	const Spawn = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
-	if Spawn then
-		PosX = Spawn.Position.X
-		PosY = Spawn.Position.Y + Spawn.Size.Y * 0.5 + PLAYER_SIZE.Y * 0.5 + 0.1
-		PosZ = Spawn.Position.Z
-	end
+	const SpawnPos = resolveInitialSpawn()
+	const PosX, PosY, PosZ = SpawnPos.X, SpawnPos.Y, SpawnPos.Z
 
 	const Hue = (math.abs(UserId * 2654435761) % 360) / 360 :: number
 	const SeedColor = if UserId ~= 0 then Color3.fromHSV(Hue, 0.65, 0.95) else DEFAULT_COLOR

@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -27,7 +26,8 @@ return function()
 	-- Static References --
 	const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 	const SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
-	const ClientGameplayFolder = Players.LocalPlayer:WaitForChild("PlayerScripts"):WaitForChild("ClientGameplay")
+	const PlayerScripts = (Players.LocalPlayer :: Player):WaitForChild("PlayerScripts")
+	const ClientGameplayFolder = PlayerScripts:WaitForChild("ClientGameplay")
 
 	-- Libraries --
 	const PlayerModule = require(SubSystemsFolder:WaitForChild("Player"))

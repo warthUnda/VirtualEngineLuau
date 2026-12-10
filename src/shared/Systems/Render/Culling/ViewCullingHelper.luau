@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -108,6 +107,15 @@ function ViewCullingHelper.ExpandMassiveCandidates(
 	if MaxPlaneAxis <= PlaneTrigger and MaxCubeAxis <= CubeTrigger then return BaseVisibleCount, BaseNeedsSort end
 
 	const AxisSplitMin, InvMeanSize = MeanSize * AXIS_SPLIT_MULT, 1 / MeanSize
+	if Sub.Capacity < MaxOutEntries then
+		const NextSubCap = math.max(256, MaxOutEntries) :: number
+		Sub.Capacity = NextSubCap
+		Sub.SubPositions = buffer.create(NextSubCap * COMPONENT_STRIDE)
+		Sub.SubSizes = buffer.create(NextSubCap * COMPONENT_STRIDE)
+		Sub.SubParentIdxs = buffer.create(NextSubCap * 4)
+		Sub.MassiveIdxs = buffer.create(NextSubCap * 4)
+		Sub.MassiveDepths = buffer.create(NextSubCap * 4)
+	end
 	const MassiveIdxs, MassiveDepths = Sub.MassiveIdxs, Sub.MassiveDepths
 	local KeptCount, MassiveCount = 0, 0
 	for i = 0, BaseVisibleCount - 1 do

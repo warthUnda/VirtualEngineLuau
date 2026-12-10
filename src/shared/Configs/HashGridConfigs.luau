@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -13,10 +12,8 @@ local HashGridConfigs = {}
 -- Spatial Grid Settings --
 HashGridConfigs.VoxelSize = 4 :: number
 HashGridConfigs.VoxelsPerAxis = 4 :: number -- 1..16 (4 bits per local axis inside VoxelData)
-HashGridConfigs.VoxelStride = 4 :: number -- 1 u32 (4 bytes) per voxel slot
-
--- was 512 / 1024. a big part eats a lot of 16 stud chunks, and chunks past the cap get thrown away
--- 8192 chunks = about 2 MB of voxel buffer
+HashGridConfigs.VoxelStride = 2 :: number -- 1 u16 (2 bytes) EntityId per voxel slot
+HashGridConfigs.InitialBoxes = 2048 :: number -- demand-grown initial chunk capacity (256 KiB)
 HashGridConfigs.MaxBoxes = 8192 :: number -- max active chunks in flat buffer storage
 HashGridConfigs.HashCapacity = 16384 :: number -- power-of-2 open-addressing slot count (>= 2x MaxBoxes)
 

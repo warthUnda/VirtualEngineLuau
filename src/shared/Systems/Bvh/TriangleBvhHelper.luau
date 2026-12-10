@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -22,18 +21,22 @@ const MAX_TRIS_PER_LEAF = math.max(1, BvhConfigs.MaxTrisPerLeaf :: number) :: nu
 const BIN_COUNT = 16 :: number
 const MAX_BUILD_DEPTH = 48 :: number
 const STACK_CAPACITY = 256 :: number
-const TRI_STRIDE, BOUNDS_STRIDE, CENTROID_STRIDE, NODE_STRIDE = 48, 24, 12, 32
+const TRI_STRIDE, META_STRIDE, NODE_STRIDE = 36, 36, 32
+const FACE_STRIDE = 40 :: number
 
 const SETTINGS_STRIDE = EcsConfigs.SettingsStride :: number
 const POSITION_STRIDE = EcsConfigs.PositionStride :: number
 const DIRECTION_STRIDE = EcsConfigs.DirectionStride :: number
 const SIZE_STRIDE = EcsConfigs.SizeStride :: number
 const RENDER_MASK = SettingsComponent.RenderMask :: number
+const IS_AABB_MASK = SettingsComponent.IsAabbMask :: number
 const SHAPE_ID_OFFSET = SettingsComponent.ShapeIdBitOffset :: number
 const MAX_SHAPE_ID = SettingsComponent.MaxShapeId :: number
+const ShapeTable = VerticeFile.ShapeData
+const DefaultShape = ShapeTable[0]
 
 local ScratchTriCapacity = 0 :: number
-local RawTrisBuf, BoundsBuf, CentroidsBuf, OrderBuf = buffer.create(0), buffer.create(0), buffer.create(0), buffer.create(0)
+local RawTrisBuf, TriMetaBuf, OrderBuf = buffer.create(0), buffer.create(0), buffer.create(0)
 const WorldVertsScratch = buffer.create(VerticeFile.MaxShapeVertices * 12)
 const BuildStackBuf = buffer.create(STACK_CAPACITY * 16)
 const BinCountsBuf = buffer.create(BIN_COUNT * 4)
@@ -52,9 +55,12 @@ function TriangleBvhHelper.EnsureScratchCapacity(RequiredTris: number)
 	const NewCap = math.max(64, math.ceil(RequiredTris * 1.25)) :: number
 	ScratchTriCapacity = NewCap
 	RawTrisBuf = buffer.create(NewCap * TRI_STRIDE)
-	BoundsBuf = buffer.create(NewCap * BOUNDS_STRIDE)
-	CentroidsBuf = buffer.create(NewCap * CENTROID_STRIDE)
+	TriMetaBuf = buffer.create(NewCap * META_STRIDE)
 	OrderBuf = buffer.create(NewCap * 4)
+end
+
+function TriangleBvhHelper.GetRetainedScratchBytes(): number
+	return buffer.len(RawTrisBuf) + buffer.len(TriMetaBuf) + buffer.len(OrderBuf)
 end
 
 function TriangleBvhHelper.WriteScratchTriangle(
@@ -65,24 +71,18 @@ function TriangleBvhHelper.WriteScratchTriangle(
 )
 	const E1x, E1y, E1z = Bx - Ax, By - Ay, Bz - Az
 	const E2x, E2y, E2z = Cx - Ax, Cy - Ay, Cz - Az
-	const CrX, CrY, CrZ = E1y * E2z - E1z * E2y, E1z * E2x - E1x * E2z, E1x * E2y - E1y * E2x
-	const CrLen = math.sqrt(CrX * CrX + CrY * CrY + CrZ * CrZ)
-	const InvLen = if CrLen > 1e-9 then 1 / CrLen else 0
-
 	const TOff = Slot * TRI_STRIDE
 	buffer.writef32(RawTrisBuf, TOff, Ax); buffer.writef32(RawTrisBuf, TOff + 4, Ay); buffer.writef32(RawTrisBuf, TOff + 8, Az)
 	buffer.writef32(RawTrisBuf, TOff + 12, E1x); buffer.writef32(RawTrisBuf, TOff + 16, E1y); buffer.writef32(RawTrisBuf, TOff + 20, E1z)
 	buffer.writef32(RawTrisBuf, TOff + 24, E2x); buffer.writef32(RawTrisBuf, TOff + 28, E2y); buffer.writef32(RawTrisBuf, TOff + 32, E2z)
-	buffer.writef32(RawTrisBuf, TOff + 36, CrX * InvLen); buffer.writef32(RawTrisBuf, TOff + 40, CrY * InvLen); buffer.writef32(RawTrisBuf, TOff + 44, CrZ * InvLen)
 
-	const BOff = Slot * BOUNDS_STRIDE
-	buffer.writef32(BoundsBuf, BOff, math.min(Ax, Bx, Cx)); buffer.writef32(BoundsBuf, BOff + 4, math.min(Ay, By, Cy)); buffer.writef32(BoundsBuf, BOff + 8, math.min(Az, Bz, Cz))
-	buffer.writef32(BoundsBuf, BOff + 12, math.max(Ax, Bx, Cx)); buffer.writef32(BoundsBuf, BOff + 16, math.max(Ay, By, Cy)); buffer.writef32(BoundsBuf, BOff + 20, math.max(Az, Bz, Cz))
-
-	const COff = Slot * CENTROID_STRIDE
-	buffer.writef32(CentroidsBuf, COff, (Ax + Bx + Cx) * (1 / 3))
-	buffer.writef32(CentroidsBuf, COff + 4, (Ay + By + Cy) * (1 / 3))
-	buffer.writef32(CentroidsBuf, COff + 8, (Az + Bz + Cz) * (1 / 3))
+	-- Interleaved 36B metadata: [MinX,MinY,MinZ, MaxX,MaxY,MaxZ, CX,CY,CZ] (co-located in 1 cache line)
+	const MOff = Slot * META_STRIDE
+	buffer.writef32(TriMetaBuf, MOff, math.min(Ax, Bx, Cx)); buffer.writef32(TriMetaBuf, MOff + 4, math.min(Ay, By, Cy)); buffer.writef32(TriMetaBuf, MOff + 8, math.min(Az, Bz, Cz))
+	buffer.writef32(TriMetaBuf, MOff + 12, math.max(Ax, Bx, Cx)); buffer.writef32(TriMetaBuf, MOff + 16, math.max(Ay, By, Cy)); buffer.writef32(TriMetaBuf, MOff + 20, math.max(Az, Bz, Cz))
+	buffer.writef32(TriMetaBuf, MOff + 24, (Ax + Bx + Cx) * (1 / 3))
+	buffer.writef32(TriMetaBuf, MOff + 28, (Ay + By + Cy) * (1 / 3))
+	buffer.writef32(TriMetaBuf, MOff + 32, (Az + Bz + Cz) * (1 / 3))
 	buffer.writeu32(OrderBuf, Slot * 4, Slot)
 end
 
@@ -96,7 +96,7 @@ function TriangleBvhHelper.StageFromEcsStorage(Storage: EcsTypes.EcsStorageTable
 		const Settings = buffer.readu32(SetBuf, Idx * SETTINGS_STRIDE)
 		if bit32.band(Settings, RENDER_MASK) ~= RENDER_MASK then continue end
 		const ShapeId = bit32.band(bit32.rshift(Settings, SHAPE_ID_OFFSET), MAX_SHAPE_ID)
-		EstimatedTris += #VerticeFile.GetShapeData(ShapeId).Faces * 2
+		EstimatedTris += (ShapeTable[ShapeId] or DefaultShape).FaceCount * 2
 	end
 	if EstimatedTris == 0 then return 0 end
 
@@ -111,23 +111,34 @@ function TriangleBvhHelper.StageFromEcsStorage(Storage: EcsTypes.EcsStorageTable
 		if SX <= 0 or SY <= 0 or SZ <= 0 then continue end
 
 		const HX, HY, HZ = SX * 0.5, SY * 0.5, SZ * 0.5
-		const PosOff, DirOff = Idx * POSITION_STRIDE, Idx * DIRECTION_STRIDE
+		const PosOff = Idx * POSITION_STRIDE
 		const PX, PY, PZ = buffer.readf32(PosBuf, PosOff), buffer.readf32(PosBuf, PosOff + 4), buffer.readf32(PosBuf, PosOff + 8)
-		const RX, RY, RZ = buffer.readf32(DirBuf, DirOff) * HX, buffer.readf32(DirBuf, DirOff + 4) * HX, buffer.readf32(DirBuf, DirOff + 8) * HX
-		const UX, UY, UZ = buffer.readf32(DirBuf, DirOff + 12) * HY, buffer.readf32(DirBuf, DirOff + 16) * HY, buffer.readf32(DirBuf, DirOff + 20) * HY
-		const LX, LY, LZ = buffer.readf32(DirBuf, DirOff + 24) * HZ, buffer.readf32(DirBuf, DirOff + 28) * HZ, buffer.readf32(DirBuf, DirOff + 32) * HZ
+		const ShapeMesh = ShapeTable[bit32.band(bit32.rshift(Settings, SHAPE_ID_OFFSET), MAX_SHAPE_ID)] or DefaultShape
+		const VertBuf, VertEnd = ShapeMesh.VertexBuffer, (ShapeMesh.VertexCount - 1) * 12
 
-		const ShapeMesh = VerticeFile.GetShapeData(bit32.band(bit32.rshift(Settings, SHAPE_ID_OFFSET), MAX_SHAPE_ID))
-		const LocalVerts = ShapeMesh.LocalVertices
-		for VIdx = 1, ShapeMesh.VertexCount do
-			const LV, VOff = LocalVerts[VIdx], (VIdx - 1) * 12
-			buffer.writef32(WorldVertsScratch, VOff, PX + RX * LV.x + UX * LV.y + LX * LV.z)
-			buffer.writef32(WorldVertsScratch, VOff + 4, PY + RY * LV.x + UY * LV.y + LY * LV.z)
-			buffer.writef32(WorldVertsScratch, VOff + 8, PZ + RZ * LV.x + UZ * LV.y + LZ * LV.z)
+		if bit32.btest(Settings, IS_AABB_MASK) then
+			for VOff = 0, VertEnd, 12 do
+				buffer.writef32(WorldVertsScratch, VOff, PX + HX * buffer.readf32(VertBuf, VOff))
+				buffer.writef32(WorldVertsScratch, VOff + 4, PY + HY * buffer.readf32(VertBuf, VOff + 4))
+				buffer.writef32(WorldVertsScratch, VOff + 8, PZ - HZ * buffer.readf32(VertBuf, VOff + 8))
+			end
+		else
+			const DirOff = Idx * DIRECTION_STRIDE
+			const RX, RY, RZ = buffer.readf32(DirBuf, DirOff) * HX, buffer.readf32(DirBuf, DirOff + 4) * HX, buffer.readf32(DirBuf, DirOff + 8) * HX
+			const UX, UY, UZ = buffer.readf32(DirBuf, DirOff + 12) * HY, buffer.readf32(DirBuf, DirOff + 16) * HY, buffer.readf32(DirBuf, DirOff + 20) * HY
+			const LX, LY, LZ = buffer.readf32(DirBuf, DirOff + 24) * HZ, buffer.readf32(DirBuf, DirOff + 28) * HZ, buffer.readf32(DirBuf, DirOff + 32) * HZ
+			for VOff = 0, VertEnd, 12 do
+				const LVx, LVy, LVz = buffer.readf32(VertBuf, VOff), buffer.readf32(VertBuf, VOff + 4), buffer.readf32(VertBuf, VOff + 8)
+				buffer.writef32(WorldVertsScratch, VOff, PX + RX * LVx + UX * LVy + LX * LVz)
+				buffer.writef32(WorldVertsScratch, VOff + 4, PY + RY * LVx + UY * LVy + LY * LVz)
+				buffer.writef32(WorldVertsScratch, VOff + 8, PZ + RZ * LVx + UZ * LVy + LZ * LVz)
+			end
 		end
 
-		for _, Face in ipairs(ShapeMesh.Faces) do
-			const O0, O1, O2, O3 = Face.V0ByteOffset, Face.V1ByteOffset, Face.V2ByteOffset, Face.V3ByteOffset
+		const FaceBuf, FaceEnd = ShapeMesh.FaceBuffer, (ShapeMesh.FaceCount - 1) * FACE_STRIDE
+		for FOff = 0, FaceEnd, FACE_STRIDE do
+			const O0, O1 = buffer.readi16(FaceBuf, FOff), buffer.readi16(FaceBuf, FOff + 2)
+			const O2, O3 = buffer.readi16(FaceBuf, FOff + 4), buffer.readi16(FaceBuf, FOff + 6)
 			const V0x, V0y, V0z = buffer.readf32(WorldVertsScratch, O0), buffer.readf32(WorldVertsScratch, O0 + 4), buffer.readf32(WorldVertsScratch, O0 + 8)
 			const V1x, V1y, V1z = buffer.readf32(WorldVertsScratch, O1), buffer.readf32(WorldVertsScratch, O1 + 4), buffer.readf32(WorldVertsScratch, O1 + 8)
 			const V2x, V2y, V2z = buffer.readf32(WorldVertsScratch, O2), buffer.readf32(WorldVertsScratch, O2 + 4), buffer.readf32(WorldVertsScratch, O2 + 8)
@@ -150,16 +161,20 @@ local function partitionSahBins(Start: number, End: number, Count: number, Axis:
 		buffer.writef32(BinBoundsBuf, BB + 12, -math.huge); buffer.writef32(BinBoundsBuf, BB + 16, -math.huge); buffer.writef32(BinBoundsBuf, BB + 20, -math.huge)
 	end
 
-	const BinScale, AxisOff = BIN_COUNT / Extent, Axis * 4
+	const BinScale, CentAxisOff = BIN_COUNT / Extent, 24 + Axis * 4
+	const Meta, Order = TriMetaBuf, OrderBuf
 	for K = Start, End - 1 do
-		const Slot = buffer.readu32(OrderBuf, K * 4)
-		const Bin = math.clamp(math.floor((buffer.readf32(CentroidsBuf, Slot * CENTROID_STRIDE + AxisOff) - AxisMin) * BinScale), 0, BIN_COUNT - 1)
-		buffer.writeu32(BinCountsBuf, Bin * 4, buffer.readu32(BinCountsBuf, Bin * 4) + 1)
-		const BOff, BB = Slot * BOUNDS_STRIDE, Bin * 24
-		for Off = 0, 8, 4 do
-			buffer.writef32(BinBoundsBuf, BB + Off, math.min(buffer.readf32(BinBoundsBuf, BB + Off), buffer.readf32(BoundsBuf, BOff + Off)))
-			buffer.writef32(BinBoundsBuf, BB + 12 + Off, math.max(buffer.readf32(BinBoundsBuf, BB + 12 + Off), buffer.readf32(BoundsBuf, BOff + 12 + Off)))
-		end
+		const MOff = buffer.readu32(Order, K * 4) * META_STRIDE
+		const Bin = math.clamp(math.floor((buffer.readf32(Meta, MOff + CentAxisOff) - AxisMin) * BinScale), 0, BIN_COUNT - 1)
+		const B4 = Bin * 4
+		buffer.writeu32(BinCountsBuf, B4, buffer.readu32(BinCountsBuf, B4) + 1)
+		const BB = Bin * 24
+		buffer.writef32(BinBoundsBuf, BB, math.min(buffer.readf32(BinBoundsBuf, BB), buffer.readf32(Meta, MOff)))
+		buffer.writef32(BinBoundsBuf, BB + 4, math.min(buffer.readf32(BinBoundsBuf, BB + 4), buffer.readf32(Meta, MOff + 4)))
+		buffer.writef32(BinBoundsBuf, BB + 8, math.min(buffer.readf32(BinBoundsBuf, BB + 8), buffer.readf32(Meta, MOff + 8)))
+		buffer.writef32(BinBoundsBuf, BB + 12, math.max(buffer.readf32(BinBoundsBuf, BB + 12), buffer.readf32(Meta, MOff + 12)))
+		buffer.writef32(BinBoundsBuf, BB + 16, math.max(buffer.readf32(BinBoundsBuf, BB + 16), buffer.readf32(Meta, MOff + 16)))
+		buffer.writef32(BinBoundsBuf, BB + 20, math.max(buffer.readf32(BinBoundsBuf, BB + 20), buffer.readf32(Meta, MOff + 20)))
 	end
 
 	local LMinX, LMinY, LMinZ, LMaxX, LMaxY, LMaxZ, LCount = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge, 0
@@ -191,13 +206,13 @@ local function partitionSahBins(Start: number, End: number, Count: number, Axis:
 
 	local I, J = Start, End - 1
 	while I <= J do
-		const Slot = buffer.readu32(OrderBuf, I * 4)
-		const Bin = math.clamp(math.floor((buffer.readf32(CentroidsBuf, Slot * CENTROID_STRIDE + AxisOff) - AxisMin) * BinScale), 0, BIN_COUNT - 1)
+		const Slot = buffer.readu32(Order, I * 4)
+		const Bin = math.clamp(math.floor((buffer.readf32(Meta, Slot * META_STRIDE + CentAxisOff) - AxisMin) * BinScale), 0, BIN_COUNT - 1)
 		if Bin < BestPlane then
 			I += 1
 		else
-			buffer.writeu32(OrderBuf, I * 4, buffer.readu32(OrderBuf, J * 4))
-			buffer.writeu32(OrderBuf, J * 4, Slot)
+			buffer.writeu32(Order, I * 4, buffer.readu32(Order, J * 4))
+			buffer.writeu32(Order, J * 4, Slot)
 			J -= 1
 		end
 	end
@@ -207,6 +222,7 @@ end
 function TriangleBvhHelper.BuildFlatBuffers(TriCount: number): (buffer, buffer, number, Vector3, Vector3)
 	const NodesOut = buffer.create(math.max(1, TriCount * 2) * NODE_STRIDE)
 	const TrisOut = buffer.create(TriCount * TRI_STRIDE)
+	const Meta, Order = TriMetaBuf, OrderBuf
 	local NodeCount, StackTop = 1, 1
 	buffer.writeu32(BuildStackBuf, 0, 0); buffer.writeu32(BuildStackBuf, 4, 0); buffer.writeu32(BuildStackBuf, 8, TriCount); buffer.writeu32(BuildStackBuf, 12, 0)
 
@@ -219,11 +235,10 @@ function TriangleBvhHelper.BuildFlatBuffers(TriCount: number): (buffer, buffer, 
 		local MinX, MinY, MinZ, MaxX, MaxY, MaxZ = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
 		local CMinX, CMinY, CMinZ, CMaxX, CMaxY, CMaxZ = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
 		for K = Start, End - 1 do
-			const Slot = buffer.readu32(OrderBuf, K * 4)
-			const BOff, COff = Slot * BOUNDS_STRIDE, Slot * CENTROID_STRIDE
-			MinX, MinY, MinZ = math.min(MinX, buffer.readf32(BoundsBuf, BOff)), math.min(MinY, buffer.readf32(BoundsBuf, BOff + 4)), math.min(MinZ, buffer.readf32(BoundsBuf, BOff + 8))
-			MaxX, MaxY, MaxZ = math.max(MaxX, buffer.readf32(BoundsBuf, BOff + 12)), math.max(MaxY, buffer.readf32(BoundsBuf, BOff + 16)), math.max(MaxZ, buffer.readf32(BoundsBuf, BOff + 20))
-			const CX, CY, CZ = buffer.readf32(CentroidsBuf, COff), buffer.readf32(CentroidsBuf, COff + 4), buffer.readf32(CentroidsBuf, COff + 8)
+			const MOff = buffer.readu32(Order, K * 4) * META_STRIDE
+			MinX, MinY, MinZ = math.min(MinX, buffer.readf32(Meta, MOff)), math.min(MinY, buffer.readf32(Meta, MOff + 4)), math.min(MinZ, buffer.readf32(Meta, MOff + 8))
+			MaxX, MaxY, MaxZ = math.max(MaxX, buffer.readf32(Meta, MOff + 12)), math.max(MaxY, buffer.readf32(Meta, MOff + 16)), math.max(MaxZ, buffer.readf32(Meta, MOff + 20))
+			const CX, CY, CZ = buffer.readf32(Meta, MOff + 24), buffer.readf32(Meta, MOff + 28), buffer.readf32(Meta, MOff + 32)
 			CMinX, CMaxX, CMinY, CMaxY, CMinZ, CMaxZ = math.min(CMinX, CX), math.max(CMaxX, CX), math.min(CMinY, CY), math.max(CMaxY, CY), math.min(CMinZ, CZ), math.max(CMaxZ, CZ)
 		end
 
@@ -257,11 +272,20 @@ function TriangleBvhHelper.BuildFlatBuffers(TriCount: number): (buffer, buffer, 
 	end
 
 	for OutIdx = 0, TriCount - 1 do
-		buffer.copy(TrisOut, OutIdx * TRI_STRIDE, RawTrisBuf, buffer.readu32(OrderBuf, OutIdx * 4) * TRI_STRIDE, TRI_STRIDE)
+		buffer.copy(TrisOut, OutIdx * TRI_STRIDE, RawTrisBuf, buffer.readu32(Order, OutIdx * 4) * TRI_STRIDE, TRI_STRIDE)
 	end
-	const RootMin = Vector3.new(buffer.readf32(NodesOut, 0), buffer.readf32(NodesOut, 4), buffer.readf32(NodesOut, 8))
-	const RootMax = Vector3.new(buffer.readf32(NodesOut, 16), buffer.readf32(NodesOut, 20), buffer.readf32(NodesOut, 24))
-	return NodesOut, TrisOut, NodeCount, RootMin, RootMax
+	const ExactNodeBytes = NodeCount * NODE_STRIDE :: number
+	local TrimmedNodes = NodesOut
+	if ExactNodeBytes < buffer.len(NodesOut) then
+		TrimmedNodes = buffer.create(ExactNodeBytes)
+		buffer.copy(TrimmedNodes, 0, NodesOut, 0, ExactNodeBytes)
+	end
+	const RootMin = Vector3.new(buffer.readf32(TrimmedNodes, 0), buffer.readf32(TrimmedNodes, 4), buffer.readf32(TrimmedNodes, 8))
+	const RootMax = Vector3.new(buffer.readf32(TrimmedNodes, 16), buffer.readf32(TrimmedNodes, 20), buffer.readf32(TrimmedNodes, 24))
+	const EmptyScratch = buffer.create(0)
+	RawTrisBuf, TriMetaBuf, OrderBuf = EmptyScratch, EmptyScratch, EmptyScratch
+	ScratchTriCapacity = 0
+	return TrimmedNodes, TrisOut, NodeCount, RootMin, RootMax
 end
 
 return TriangleBvhHelper

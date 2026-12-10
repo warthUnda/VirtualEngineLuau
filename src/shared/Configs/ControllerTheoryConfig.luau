@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -10,10 +9,9 @@
 
 -- Tables --
 local ControllerTheoryConfig = {}
-
 ControllerTheoryConfig.ControllerEnabled = true :: boolean
 ControllerTheoryConfig.ControllerTargetFPS = 40 :: number
--- Target frame time in seconds derived from ControllerTargetFPS (1 / 40 = 0.025 s).
+-- Target frame time in seconds derived from ControllerTargetFPS (1 / 60 ≈ 0.0167 s).
 ControllerTheoryConfig.ControllerTargetFrameTime = (1 / ControllerTheoryConfig.ControllerTargetFPS) :: number
 -- Headroom (in milliseconds) subtracted from target frame time to form usable managed budget, e.g. 2 = 2 ms.
 ControllerTheoryConfig.ControllerHeadroomMs = 2 :: number
@@ -27,17 +25,17 @@ ControllerTheoryConfig.ControllerMinScore = 1 :: number
 ControllerTheoryConfig.ControllerMaxScore = 100 :: number
 ControllerTheoryConfig.ControllerInitialScore = 100 :: number
 
-ControllerTheoryConfig.ControllerDownGain = 1.25 :: number
-ControllerTheoryConfig.ControllerUpGain = 0.35 :: number
+ControllerTheoryConfig.ControllerDownGain = 0.15 :: number
+ControllerTheoryConfig.ControllerUpGain = 0.90 :: number
 ControllerTheoryConfig.ControllerDerivativeGain = 0.25 :: number
 ControllerTheoryConfig.ControllerErrorDeadband = 0.02 :: number
-ControllerTheoryConfig.ControllerMaxDropPerFrame = 0.25 :: number
-ControllerTheoryConfig.ControllerMaxRisePerFrame = 0.18 :: number
+ControllerTheoryConfig.ControllerMaxDropPerFrame = 0.04 :: number
+ControllerTheoryConfig.ControllerMaxRisePerFrame = 0.45 :: number
 ControllerTheoryConfig.ControllerEquilibriumBudgetRatio = 0.96 :: number
 ControllerTheoryConfig.ControllerUpscaleHeadroomDeadband = 0.02 :: number
-ControllerTheoryConfig.ControllerBaseCeilingHoldFrames = 10 :: number
-ControllerTheoryConfig.ControllerMaxCeilingHoldFrames = 180 :: number
-ControllerTheoryConfig.ControllerCeilingProbeStep = 4.0 :: number
+ControllerTheoryConfig.ControllerBaseCeilingHoldFrames = 6 :: number
+ControllerTheoryConfig.ControllerMaxCeilingHoldFrames = 90 :: number
+ControllerTheoryConfig.ControllerCeilingProbeStep = 6.0 :: number
 ControllerTheoryConfig.ControllerCeilingUnlockRatio = 0.70 :: number
 
 ControllerTheoryConfig.ControllerMinResolutionScale = 0.25 :: number

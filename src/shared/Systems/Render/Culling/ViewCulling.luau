@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 -- Services --
@@ -74,18 +73,22 @@ local ViewCulling = {
 local function EnsureScratchCapacity(Needed: number)
 	if Needed <= ScratchCap then return end
 	const NextCap = math.max(64, Needed * 2) :: number
+	const OldIds, OldDepths, PrevCap = SortedIds, SortedDepths, ScratchCap
 	ScratchCap = NextCap
 	SortedIds, SortedDepths = buffer.create(NextCap * 4), buffer.create(NextCap * 4)
+	if PrevCap > 0 then
+		buffer.copy(SortedIds, 0, OldIds, 0, PrevCap * 4)
+		buffer.copy(SortedDepths, 0, OldDepths, 0, PrevCap * 4)
+	end
 	CandForwardZ, CandRadii = buffer.create(NextCap * 4), buffer.create(NextCap * 4)
-	SubScratch = {
-		Capacity = NextCap,
-		SubCount = 0,
-		SubPositions = buffer.create(NextCap * COMPONENT_STRIDE),
-		SubSizes = buffer.create(NextCap * COMPONENT_STRIDE),
-		SubParentIdxs = buffer.create(NextCap * 4),
-		MassiveIdxs = buffer.create(NextCap * 4),
-		MassiveDepths = buffer.create(NextCap * 4),
-	}
+	if SubScratch.Capacity > 0 then
+		SubScratch.Capacity = NextCap
+		SubScratch.SubPositions = buffer.create(NextCap * COMPONENT_STRIDE)
+		SubScratch.SubSizes = buffer.create(NextCap * COMPONENT_STRIDE)
+		SubScratch.SubParentIdxs = buffer.create(NextCap * 4)
+		SubScratch.MassiveIdxs = buffer.create(NextCap * 4)
+		SubScratch.MassiveDepths = buffer.create(NextCap * 4)
+	end
 end
 
 -- Functions --
@@ -201,7 +204,7 @@ function ViewCulling.PrepareFrontToBack(
 ): (buffer, number, ViewCullingHelper.SubScratch, buffer)
 	SubScratch.SubCount = 0
 	if RawVisibleCount <= 0 then return SortedIds, 0, SubScratch, SortedDepths end
-	EnsureScratchCapacity(math.max(RawVisibleCount * 4, 256))
+	EnsureScratchCapacity(math.max(RawVisibleCount * 2 + 128, 256))
 
 	const Visible, SrcPos, SrcSize, SrcDir, SrcSet = Obj.Visible, Storage.Position, Storage.Size, Storage.Direction, Storage.Settings
 	const CamPos, CamRight, CamUp, CamLook = Cam.Pos, Cam.Right, Cam.Up, Cam.Look

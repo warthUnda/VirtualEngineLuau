@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -419,11 +418,15 @@ end
 function SettingsComponent.CreateStorage(MaxEntitiesOverride: number?): EcsTypes.EcsStorageTable
 	const Capacity = math.max(1, math.floor(MaxEntitiesOverride or DEFAULT_MAX_ENTITIES)) :: number
 	const DirectionBuf = buffer.create(Capacity * DIRECTION_STRIDE)
-	for Slot = 0, Capacity - 1 do
-		const DirOff = Slot * DIRECTION_STRIDE
-		buffer.writef32(DirectionBuf, DirOff, 1)
-		buffer.writef32(DirectionBuf, DirOff + 16, 1)
-		buffer.writef32(DirectionBuf, DirOff + 32, -1)
+	buffer.writef32(DirectionBuf, 0, 1)
+	buffer.writef32(DirectionBuf, 16, 1)
+	buffer.writef32(DirectionBuf, 32, -1)
+	local FilledBytes = DIRECTION_STRIDE :: number
+	const TotalDirBytes = Capacity * DIRECTION_STRIDE :: number
+	while FilledBytes < TotalDirBytes do
+		const CopyBytes = math.min(FilledBytes, TotalDirBytes - FilledBytes) :: number
+		buffer.copy(DirectionBuf, FilledBytes, DirectionBuf, 0, CopyBytes)
+		FilledBytes += CopyBytes
 	end
 
 	return {

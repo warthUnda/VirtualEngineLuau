@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -170,17 +169,6 @@ end
 ]=]
 function Replication.UnpackObserver(PayloadBuffer: buffer): (boolean, ObserverSnapshot?)
 	return ViewObserverCodec.UnpackAndValidateObserver(PayloadBuffer)
-end
-
---[=[
-	Advances the client observer sync throttle and returns a packed payload when ready to send.
-
-	@param DeltaTime number -- Frame delta time in seconds.
-	@param PlayerPosition Vector3 -- Current local player world position.
-	@return buffer? -- Packed 56-byte observer buffer when due, or `nil`.
-]=]
-function Replication.StepObserverSync(DeltaTime: number, PlayerPosition: Vector3): buffer?
-	return ViewObserverCodec.StepObserverSync(DeltaTime, PlayerPosition)
 end
 
 return Replication

@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -21,7 +20,6 @@ const ControllerTheoryMath = ControllerTheory.ControllerTheoryMath
 const ResourceController = ControllerTheory.ResourceController
 const RenderingRep = ControllerTheory.RenderingRep
 const AtmosphereShadowRep = ControllerTheory.AtmosphereShadowRep
-const Shadows = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Shadows"))
 
 -- Functions --
 return function()
@@ -105,13 +103,13 @@ return function()
 			ResourceController.SetEnabled(true)
 		end)
 
-		it("defaults to 40 FPS target frame time minus 2 ms headroom and updates usable budget live", function()
+		it("defaults to configured FPS target frame time minus 2 ms headroom and updates usable budget live", function()
 			const State = ResourceController.State
-			expect(State.TargetFrameTime).to.be.near(1 / 40, 1e-6)
+			expect(State.TargetFrameTime).to.be.near(1 / 60, 1e-6)
 			expect(State.Headroom).to.be.near(0.002, 1e-6)
 			expect(State.FreeTimeReserve).to.be.near(0.002, 1e-6)
-			expect(State.UsableFrameTime).to.be.near(0.023, 1e-6)
-			expect(ResourceController.GetUsableFrameTime()).to.be.near(0.023, 1e-6)
+			expect(State.UsableFrameTime).to.be.near((1 / 60) - 0.002, 1e-6)
+			expect(ResourceController.GetUsableFrameTime()).to.be.near((1 / 60) - 0.002, 1e-6)
 
 			ResourceController.SetTargetFps(50)
 			expect(State.TargetFrameTime).to.be.near(0.020, 1e-6)
@@ -177,15 +175,22 @@ return function()
 			expect(RebuildLo >= 10).to.equal(true)
 			expect(SamplesLo).to.equal(1)
 
-			AtmosphereShadowRep.ApplyBudgets(Shadows, nil, 10)
-			const AppliedRecompute, AppliedInterval = Shadows.GetQualityBudget()
+			local AppliedRecompute = 0 :: number
+			local AppliedInterval = 0 :: number
+			const MockShadows = {
+				SetQualityBudget = function(MaxRecomp: number, RebuildInt: number)
+					AppliedRecompute = MaxRecomp
+					AppliedInterval = RebuildInt
+				end,
+			}
+
+			AtmosphereShadowRep.ApplyBudgets(MockShadows, nil, 10)
 			expect(AppliedRecompute <= 16).to.equal(true)
 			expect(AppliedInterval >= 10).to.equal(true)
 
-			AtmosphereShadowRep.ApplyBudgets(Shadows, nil, 100)
-			const RestoredRecompute, RestoredInterval = Shadows.GetQualityBudget()
-			expect(RestoredRecompute).to.equal(96)
-			expect(RestoredInterval).to.equal(1)
+			AtmosphereShadowRep.ApplyBudgets(MockShadows, nil, 100)
+			expect(AppliedRecompute).to.equal(96)
+			expect(AppliedInterval).to.equal(1)
 		end)
 
 		it("scales and toggles worker entity projection/chunking budgets via RenderingRep", function()

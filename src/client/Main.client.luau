@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 -- Services --
@@ -12,6 +11,9 @@ end
 
 -- Static References --
 const ClientFolder = script.Parent
+const ClientSubSystems = ClientFolder:WaitForChild("SubSystems")
+const ClientSystems = ClientFolder:WaitForChild("Systems")
+const ClientRenderFolder = ClientSystems:WaitForChild("Render")
 const ClientGameplayFolder = ClientFolder.Parent:WaitForChild("ClientGameplay")
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 const ConfigsFolder = SharedFolder:WaitForChild("Configs")
@@ -21,14 +23,15 @@ const SubSystemsFolder = SharedFolder:WaitForChild("SubSystems")
 -- Libraries --
 const EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 const EcsStorage = require(ClientFolder:WaitForChild("EcsStorage"))
+const PlayerInput = require(ClientFolder:WaitForChild("PlayerInput"))
 const Player = require(SubSystemsFolder:WaitForChild("Player"))
-const CameraService = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraService"))
-const CameraStore = require(SubSystemsFolder:WaitForChild("Camera"):WaitForChild("CameraStore"))
+const CameraService = require(ClientSubSystems:WaitForChild("Camera"):WaitForChild("CameraService"))
+const CameraStore = require(ClientSubSystems:WaitForChild("Camera"):WaitForChild("CameraStore"))
 const Combat = require(ClientGameplayFolder:WaitForChild("Combat"))
 const EnemyGameplay = require(ClientGameplayFolder:WaitForChild("Enemies"))
 const RendererLifecycleHelper =
-	require(SystemsFolder:WaitForChild("Render"):WaitForChild("Renderer"):WaitForChild("RendererLifecycleHelper"))
-const Shadows = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Shadows"))
+	require(ClientRenderFolder:WaitForChild("Renderer"):WaitForChild("RendererLifecycleHelper"))
+const Shadows = require(ClientRenderFolder:WaitForChild("Shadows"))
 const BVH = require(SystemsFolder:WaitForChild("Bvh"))
 const ControllerTheory = require(SystemsFolder:WaitForChild("ControllerTheory"))
 const AtmosphereShadowRep = ControllerTheory.AtmosphereShadowRep
@@ -70,11 +73,6 @@ if REPLICATION_ENABLED then
 else
 	const Count = EcsStorage.PopulateStorageFromWorkspace()
 	print("[VirtualEngine] Loaded ECS entities from workspace:", Count)
-	workspace.DescendantAdded:Connect(function(Descendant: Instance)
-		if EcsStorage.AddPart(Descendant) then
-			BvhDirty = true
-		end
-	end)
 end
 
 local BvhRoot = rebuildTriangleBvh()
@@ -112,12 +110,6 @@ RunService.RenderStepped:Connect(function(Dt: number)
 	ControllerTheory.BeginFrame()
 	AtmosphereShadowRep.ApplyBudgets(Shadows, SkyOcclusion)
 
-	debug.profilebegin("EcsStorage_UpdateMovingParts")
-	if not REPLICATION_ENABLED then
-		EcsStorage.UpdateMovingParts()
-	end
-	debug.profileend()
-
 	if BvhDirty then
 		debug.profilebegin("BVH_Rebuild")
 		BvhRoot = rebuildTriangleBvh()
@@ -127,7 +119,7 @@ RunService.RenderStepped:Connect(function(Dt: number)
 	end
 
 	debug.profilebegin("Player_Step")
-	PlayerInstance:Step(Dt, BvhRoot, HashGridService)
+	PlayerInstance:Step(Dt, BvhRoot, HashGridService, PlayerInput.step(), PlayerInput.consumejumprequest())
 	debug.profileend()
 
 	debug.profilebegin("EnemyGameplay_Step")

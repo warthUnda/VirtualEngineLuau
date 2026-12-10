@@ -4,7 +4,7 @@
 
 --[=[
 	@class GameplayOopSpec
-	TestEZ specification for `Player` OOP health/damage, `EnemyGameObject`
+	TestEZ specification for shared `Player` OOP simulation/health/damage, `EnemyGameObject`
 	inheritance, texture URL binding (`rbxassetid://110227447457956`), BVH
 	line-of-sight rotation, and bidirectional raycast damage.
 ]=]
@@ -34,17 +34,25 @@ return function()
 	const OopLinker = require(SubSystemsFolder:WaitForChild("OopLinker"))
 	const BVH = require(SystemsFolder:WaitForChild("Bvh"))
 	const EnemyConfigs = require(SharedGameplayFolder:WaitForChild("Configs"):WaitForChild("EnemyConfigs"))
-	const TextureTable = require(SystemsFolder:WaitForChild("Render"):WaitForChild("Texture"):WaitForChild("TextureTable"))
+	const TextureTable =
+		require(SystemsFolder:WaitForChild("Render"):WaitForChild("Texture"):WaitForChild("TextureTable"))
 
-	describe("Player OOP Health & Damage", function()
-		it("initializes health, takes clamped damage, fires HealthChanged, and respawns", function()
+	-- Functions --
+	describe("Player OOP Simulation, Health & Damage", function()
+		it("initializes health, steps physics headlessly on server, takes clamped damage, and respawns", function()
 			const PlayerObj = PlayerModule.new(true)
-			PlayerObj:Initialize(Vector3.new(0, 10, 0))
+			PlayerObj:Initialize(Vector3.new(0, 4, 0))
 
 			expect(PlayerObj:GetMaxHealth() > 0).to.equal(true)
 			expect(PlayerObj:GetHealth()).to.equal(PlayerObj:GetMaxHealth())
 			expect(PlayerObj:IsAlive()).to.equal(true)
-			expect((PlayerObj:GetPosition() - Vector3.new(0, 10, 0)).Magnitude).to.be.near(0, 1e-4)
+			expect((PlayerObj:GetPosition() - Vector3.new(0, 4, 0)).Magnitude).to.be.near(0, 1e-4)
+
+			const FloorA = BVH.NewTriangle(Vector3.new(-20, 0, -20), Vector3.new(20, 0, -20), Vector3.new(20, 0, 20))
+			const FloorB = BVH.NewTriangle(Vector3.new(-20, 0, -20), Vector3.new(20, 0, 20), Vector3.new(-20, 0, 20))
+			const FloorBvh = BVH.Build({ FloorA, FloorB })
+			PlayerObj:Step(0.05, FloorBvh, nil, Vector3.new(0, 0, -1), false)
+			expect(PlayerObj:GetPosition().Z < 0).to.equal(true)
 
 			local ObservedHealth = -1 :: number
 			const Conn = PlayerObj.HealthChanged:Connect(function(NewHealth: number)
@@ -56,7 +64,6 @@ return function()
 			expect(PlayerObj:GetHealth()).to.equal(PlayerObj:GetMaxHealth() - 25)
 			expect(ObservedHealth).to.equal(PlayerObj:GetHealth())
 
-			-- NaN and non-positive values must not heal or corrupt health
 			expect(PlayerObj:TakeDamage(-10)).to.equal(0)
 			expect(PlayerObj:TakeDamage(0 / 0)).to.equal(0)
 			expect(PlayerObj:GetHealth()).to.equal(PlayerObj:GetMaxHealth() - 25)
@@ -105,7 +112,6 @@ return function()
 			const PlayerObj = PlayerModule.new(true)
 			PlayerObj:Initialize(Vector3.new(0, 5, 0))
 
-			-- Wall at Z = -10 blocking enemy at Z = -20
 			const WallA = BVH.NewTriangle(Vector3.new(-10, 0, -10), Vector3.new(10, 0, -10), Vector3.new(10, 15, -10))
 			const WallB = BVH.NewTriangle(Vector3.new(-10, 0, -10), Vector3.new(10, 15, -10), Vector3.new(-10, 15, -10))
 			const WallBvh = BVH.Build({ WallA, WallB })
@@ -122,7 +128,6 @@ return function()
 			expect(BlockedEnemy:GetDirection():Dot(Vector3.new(1, 0, 0))).to.be.near(1, 1e-3)
 			expect(PlayerObj:GetHealth()).to.equal(PlayerObj:GetMaxHealth())
 
-			-- Unobstructed enemy at X = 20, Z = 0 deals default EnemyAttackDamage (5)
 			const OpenEnemy = EnemyGameObject.new({
 				Position = Vector3.new(20, 5, 0),
 				Direction = Vector3.new(0, 0, -1),
@@ -136,7 +141,6 @@ return function()
 			expect(OpenEnemy:GetDirection():Dot(Vector3.new(-1, 0, 0))).to.be.near(1, 1e-3)
 			expect(PlayerObj:GetHealth()).to.equal(PlayerObj:GetMaxHealth() - 5)
 
-			-- Cooldown prevents immediate second hit on next frame
 			OpenEnemy:UpdateWithPlayer(0.016, PlayerObj, WallBvh)
 			expect(PlayerObj:GetHealth()).to.equal(PlayerObj:GetMaxHealth() - 5)
 

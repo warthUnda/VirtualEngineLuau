@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 -- Tables --
@@ -28,5 +27,6 @@ EcsConfigs.MaxEntities = 2048 :: number
 EcsConfigs.PlaneCollectionTag = "Plane" :: string
 EcsConfigs.ReplicationEnabled = false :: boolean
 EcsConfigs.RunAutomatedTests = true :: boolean
+EcsConfigs.WorkspaceCleanupDelay = 5 :: number
 
 return EcsConfigs

@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 -- Imports --
@@ -26,6 +25,7 @@ export type RayVisitor = BvhQueryHelper.RayVisitor
 -- Variables --
 local Bvh = {
 	QueryFrustum = BvhQueryHelper.QueryFrustum,
+	QueryRadius = BvhQueryHelper.QueryRadius,
 	Raycast = BvhQueryHelper.Raycast,
 }
 
@@ -38,10 +38,8 @@ function Bvh.new(Capacity: number): Tree
 	const Items = math.max(1, Capacity) :: number
 	return {
 		Capacity = Items, ItemCount = 0, NodeCount = 0,
-		Nodes = buffer.create(Items * 2 * NODE_STRIDE),
+		Nodes = buffer.create(0),
 		Bounds = buffer.create(Items * BOUNDS_STRIDE),
-		Centroids = buffer.create(Items * CENTROID_STRIDE),
-		Order = buffer.create(Items * 4),
 		Ids = buffer.create(Items * 4),
 		BuiltCost = 0, CurrentCost = 0,
 	}
@@ -79,11 +77,6 @@ function Bvh.SetItemBounds(
 	const B, Bounds = Slot * BOUNDS_STRIDE, Tree.Bounds
 	buffer.writef32(Bounds, B, MinX); buffer.writef32(Bounds, B + 4, MinY); buffer.writef32(Bounds, B + 8, MinZ)
 	buffer.writef32(Bounds, B + BOUNDS_MAX, MaxX); buffer.writef32(Bounds, B + BOUNDS_MAX + 4, MaxY); buffer.writef32(Bounds, B + BOUNDS_MAX + 8, MaxZ)
-
-	const C, Centroids = Slot * CENTROID_STRIDE, Tree.Centroids
-	buffer.writef32(Centroids, C, (MinX + MaxX) * 0.5)
-	buffer.writef32(Centroids, C + 4, (MinY + MaxY) * 0.5)
-	buffer.writef32(Centroids, C + 8, (MinZ + MaxZ) * 0.5)
 end
 
 --[=[

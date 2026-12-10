@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -57,9 +56,7 @@ const FreeSlotsBuffer = buffer.create(MAX_ENTITIES * 4)
 
 -- Tables --
 const Generations = table.create(MAX_ENTITIES, 1) :: { number }
-const IdToPart = {} :: { [number]: BasePart }
-const PartToId = {} :: { [BasePart]: number }
-const PartConnections = {} :: { [BasePart]: RBXScriptConnection }
+const PartToId = (setmetatable({}, { __mode = "k" }) :: any) :: { [BasePart]: number }
 
 const EcsStorageTable: EcsTypes.EcsStorageTable = {
 	Settings = SettingsBuffer,
@@ -83,23 +80,13 @@ local EcsModule = {}
 EcsModule.EntityFreed = GoodSignal.new()
 
 -- Local Functions --
-local function FreePartSlot(Part: BasePart)
-	const Id = PartToId[Part]
-	if not Id then
-		return
+local function FreeSlotInternal(Id: number): boolean
+	if Id < 1 or Id > CurrentEntityCount or buffer.readu8(ActiveFlagsBuffer, Id - 1) == 0 then
+		return false
 	end
 
-	EcsModule.EntityFreed:Fire(Id, Generations[Id])
-
-	const Connection = PartConnections[Part]
-	if Connection then
-		Connection:Disconnect()
-		PartConnections[Part] = nil
-	end
-
-	EcsStorageHelper.UntrackMovingPart(Id)
-	PartToId[Part] = nil
-	IdToPart[Id] = nil
+	const PrevGeneration = Generations[Id]
+	EcsModule.EntityFreed:Fire(Id, PrevGeneration)
 
 	ComponentLibrary.ClearSettings(Id, EcsStorageTable)
 	ComponentLibrary.AddSizeComponent(Vector3.zero, Id, EcsStorageTable)
@@ -107,15 +94,16 @@ local function FreePartSlot(Part: BasePart)
 	SettingsComponent.MarkDirty(Id, EcsStorageTable)
 
 	ActiveCount = math.max(0, ActiveCount - 1)
-	Generations[Id] += 1
+	Generations[Id] = PrevGeneration + 1
 	buffer.writeu32(FreeSlotsBuffer, FreeCount * 4, Id)
 	FreeCount += 1
 
 	EcsStorageTable.FreeCount = FreeCount
 	EcsStorageTable.ActiveEntityCount = ActiveCount
+	return true
 end
 
-local function RegisterPartInternal(Descendant: Instance, AllowInitialSleep: boolean): boolean
+local function RegisterPartInternal(Descendant: Instance): boolean
 	if Descendant:IsA("Terrain") or not Descendant:IsA("BasePart") then
 		return false
 	end
@@ -145,12 +133,6 @@ local function RegisterPartInternal(Descendant: Instance, AllowInitialSleep: boo
 	end
 
 	PartToId[Descendant] = Id
-	IdToPart[Id] = Descendant
-	PartConnections[Descendant] = Descendant.AncestryChanged:Connect(function(_, NewParent: Instance?)
-		if NewParent == nil then
-			FreePartSlot(Descendant)
-		end
-	end)
 	ActiveCount += 1
 
 	const Color = Descendant.Color
@@ -178,10 +160,6 @@ local function RegisterPartInternal(Descendant: Instance, AllowInitialSleep: boo
 	EcsStorageTable.FreeCount = FreeCount
 	EcsStorageTable.EntityCount = CurrentEntityCount
 	EcsStorageTable.ActiveEntityCount = ActiveCount
-
-	if not Descendant.Anchored then
-		EcsStorageHelper.TrackMovingPart(Descendant, Id, BasisMode, InitialPos, InitialOri, AllowInitialSleep)
-	end
 	return true
 end
 
@@ -196,16 +174,12 @@ end
 	@return number -- Total entity high-water count registered.
 ]=]
 function EcsModule.PopulateStorageFromWorkspace(): number
-	for Id in IdToPart do
-		EcsModule.EntityFreed:Fire(Id, Generations[Id])
+	for Id = 1, CurrentEntityCount do
+		if buffer.readu8(ActiveFlagsBuffer, Id - 1) ~= 0 then
+			EcsModule.EntityFreed:Fire(Id, Generations[Id])
+		end
 	end
-	for _, Connection in PartConnections do
-		Connection:Disconnect()
-	end
-	table.clear(PartConnections)
-	table.clear(PartToId)
-	table.clear(IdToPart)
-	EcsStorageHelper.ClearMovingParts(CurrentEntityCount)
+	table.clear(PartToId :: any)
 
 	CurrentEntityCount, ActiveCount, FreeCount = 0, 0, 0
 	for Id = 1, MAX_ENTITIES do
@@ -221,26 +195,35 @@ function EcsModule.PopulateStorageFromWorkspace(): number
 	EcsStorageTable.MutationRevision = (EcsStorageTable.MutationRevision or 0) + 1
 
 	for _, Descendant: Instance in ipairs(workspace:GetDescendants()) do
-		RegisterPartInternal(Descendant, true)
+		RegisterPartInternal(Descendant)
 	end
 	return CurrentEntityCount
 end
 
 --[=[
-	Updates unanchored ECS parts using a two-tier hot/sleep native `Vector3` tracker.
+	Retained as a zero-cost no-op: ECS entities are untied from workspace part movement.
 ]=]
 function EcsModule.UpdateMovingParts()
-	EcsStorageHelper.StepMovingParts(EcsStorageTable)
 end
 
 --[=[
-	Registers a newly added `BasePart` into ECS storage.
+	Registers a `BasePart` into ECS storage without attaching workspace lifecycle listeners.
 
 	@param Descendant Instance -- Candidate workspace instance.
 	@return boolean -- True if registered into an ECS slot.
 ]=]
 function EcsModule.AddPart(Descendant: Instance): boolean
-	return RegisterPartInternal(Descendant, false)
+	return RegisterPartInternal(Descendant)
+end
+
+--[=[
+	Explicitly frees a live ECS entity slot by 1-based `Id`.
+
+	@param Id number -- 1-based entity ID.
+	@return boolean -- True if the entity was active and freed.
+]=]
+function EcsModule.FreeEntity(Id: number): boolean
+	return FreeSlotInternal(Id)
 end
 
 --[=[
@@ -263,7 +246,7 @@ end
 	@return EntityHandle? -- Handle if live, otherwise `nil`.
 ]=]
 function EcsModule.GetHandle(Id: number): EntityHandle?
-	if not IdToPart[Id] then
+	if Id < 1 or Id > CurrentEntityCount or buffer.readu8(ActiveFlagsBuffer, Id - 1) == 0 then
 		return nil
 	end
 	return { Id = Id, Generation = Generations[Id] }
@@ -290,15 +273,11 @@ end
 	@return boolean -- True if still alive.
 ]=]
 function EcsModule.IsAlive(Handle: EntityHandle): boolean
-	const Part = IdToPart[Handle.Id]
-	if Part == nil then
+	const Id = Handle.Id
+	if Id < 1 or Id > CurrentEntityCount or buffer.readu8(ActiveFlagsBuffer, Id - 1) == 0 then
 		return false
 	end
-	if Part.Parent == nil then
-		FreePartSlot(Part)
-		return false
-	end
-	return Generations[Handle.Id] == Handle.Generation
+	return Generations[Id] == Handle.Generation
 end
 
 --[=[

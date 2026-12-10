@@ -22,9 +22,6 @@ const ControllerTheoryConfig =
 const RenderConfig = require(SharedFolder:WaitForChild("Configs"):WaitForChild("RenderConfig"))
 const ControllerTheoryMath = require(ControllerTheoryRoot:WaitForChild("Core"):WaitForChild("ControllerTheoryMath"))
 const ResourceController = require(ControllerTheoryRoot:WaitForChild("Controller"):WaitForChild("ResourceController"))
-const WorkerPartitionHelper = require(
-	script.Parent:WaitForChild("Rasterizer"):WaitForChild("WorkerPartitionHelper")
-)
 
 -- Configs --
 const CHANNEL_NAME = "Renderer" :: string
@@ -44,6 +41,7 @@ const FULL_STAGE_FAR_CLIP = RenderConfig.RenderFarClip :: number
 -- Variables --
 local LastFrameElapsedSeconds = 0 :: number
 local WorkerEntitiesEnabled = ControllerTheoryConfig.ControllerWorkerEntitiesEnabled ~= false :: boolean
+local BoundPartitionHelper: any = nil
 
 -- Tables --
 local RenderingRep = {}
@@ -220,13 +218,27 @@ end
 	@param WorkerCount number -- Active parallel worker Actor count.
 	@return (number, number) -- Current frame dirty scanline range `(CurMinY, CurMaxY)`.
 ]=]
+--[=[
+	Binds the client rasterizer's `WorkerPartitionHelper` so `RenderingRep` stays
+	completely decoupled from `Players.LocalPlayer` and `PlayerScripts` in `Shared`.
+
+	@param PartitionHelper any -- Client `WorkerPartitionHelper` module table.
+]=]
+function RenderingRep.BindPartitionHelper(PartitionHelper: any)
+	BoundPartitionHelper = PartitionHelper
+end
+
 function RenderingRep.OrganizeForParallelism(
 	State: any,
 	ChunkCount: number,
 	Height: number,
 	WorkerCount: number
 ): (number, number)
-	const CurMinY: number, CurMaxY: number = WorkerPartitionHelper.PartitionWorkerBands(
+	const PartitionHelper = BoundPartitionHelper
+	if PartitionHelper == nil then
+		return 0, -1
+	end
+	const CurMinY: number, CurMaxY: number = PartitionHelper.PartitionWorkerBands(
 		State.RowWorkDiff,
 		State.CumulativeWork,
 		State.RowToWorker,
@@ -246,7 +258,7 @@ function RenderingRep.OrganizeForParallelism(
 	ScatterReq.ChunkCount = ChunkCount
 	ScatterReq.ActiveHeight = Height
 	ScatterReq.WorkerCount = WorkerCount
-	WorkerPartitionHelper.ScatterDualChunksToWorkers(ScatterReq)
+	PartitionHelper.ScatterDualChunksToWorkers(ScatterReq)
 
 	return CurMinY, CurMaxY
 end
@@ -256,7 +268,10 @@ end
 	@param State any -- Renderer instance state containing per-worker CPU timings.
 ]=]
 function RenderingRep.UpdateParallelBalance(State: any)
-	WorkerPartitionHelper.UpdateAdaptiveBandWeights(
+	if BoundPartitionHelper == nil then
+		return
+	end
+	BoundPartitionHelper.UpdateAdaptiveBandWeights(
 		State.WorkerBandWeights,
 		State.WorkerRasterCpuTimes,
 		State.ExpectedWorkers
@@ -268,10 +283,10 @@ end
 	@param State any -- Renderer instance state containing per-worker stage CPU timings.
 ]=]
 function RenderingRep.UpdateStageBalance(State: any)
-	if State.WorkerStageWeights == nil or State.WorkerStageCpuTimes == nil then
+	if BoundPartitionHelper == nil or State.WorkerStageWeights == nil or State.WorkerStageCpuTimes == nil then
 		return
 	end
-	WorkerPartitionHelper.UpdateAdaptiveBandWeights(
+	BoundPartitionHelper.UpdateAdaptiveBandWeights(
 		State.WorkerStageWeights,
 		State.WorkerStageCpuTimes,
 		State.ExpectedStageChunks

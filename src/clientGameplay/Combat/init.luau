@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -14,10 +13,11 @@ const UserInputService = game:GetService("UserInputService") :: UserInputService
 
 -- Static References --
 const SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
+const ClientGameplay = script.Parent
 
 -- Libraries --
 const Replication = require(SharedGameplay:WaitForChild("Systems"):WaitForChild("Replication"))
-const Camera = require(SharedGameplay:WaitForChild("SubSystems"):WaitForChild("Camera"))
+const Camera = require(ClientGameplay:WaitForChild("SubSystems"):WaitForChild("Camera"))
 const DamageConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
 const Packets = require(SharedGameplay:WaitForChild("Network"):WaitForChild("Packets"))
 const GoodSignal = require(ReplicatedStorage:WaitForChild("Packages"):WaitForChild("GoodSignal"))

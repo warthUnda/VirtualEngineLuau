@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -16,14 +15,15 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStor
 const SharedGameplayFolder = ReplicatedStorage:WaitForChild("SharedGameplay")
 const GameplaySystemsFolder = SharedGameplayFolder:WaitForChild("Systems")
 const GameplaySubSystemsFolder = SharedGameplayFolder:WaitForChild("SubSystems")
+const GameplayConfigsFolder = SharedGameplayFolder:WaitForChild("Configs")
 
 -- Libraries --
 const Bvh = require(GameplaySystemsFolder:WaitForChild("Bvh"))
 const Player = require(GameplaySubSystemsFolder:WaitForChild("Player"))
 const OopLinker = require(GameplaySubSystemsFolder:WaitForChild("OopLinker"))
 const GameObject = require(GameplaySubSystemsFolder:WaitForChild("GameObject"))
-const EnemyConfigs = require(SharedGameplayFolder:WaitForChild("Configs"):WaitForChild("EnemyConfigs"))
-const DamageConfigs = require(SharedGameplayFolder:WaitForChild("Configs"):WaitForChild("DamageConfigs"))
+const EnemyConfigs = require(GameplayConfigsFolder:WaitForChild("EnemyConfigs"))
+const DamageConfigs = require(GameplayConfigsFolder:WaitForChild("DamageConfigs"))
 const EnemySpawnerHelper = require(script:WaitForChild("EnemySpawnerHelper"))
 
 -- Configs --

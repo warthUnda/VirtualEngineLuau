@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -12,6 +11,7 @@
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
 -- Static References --
+const ClientFolder = script.Parent
 const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
 
 -- Libraries --
@@ -21,7 +21,7 @@ const EntityBvh = require(
 )
 const EcsTypes = require(SharedFolder:WaitForChild("Types"):WaitForChild("EcsTypes"))
 const CameraStore = require(
-	SharedFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore")
+	ClientFolder:WaitForChild("SubSystems"):WaitForChild("Camera"):WaitForChild("CameraStore")
 )
 
 -- Configs --

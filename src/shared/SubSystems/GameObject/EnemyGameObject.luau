@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -14,17 +13,18 @@
 const ReplicatedStorage = game:GetService("ReplicatedStorage") :: ReplicatedStorage
 
 -- Static References --
-const SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-const SystemsFolder = SharedFolder:WaitForChild("Systems")
-const SharedGameplayFolder = ReplicatedStorage:WaitForChild("SharedGameplay")
+const SharedFolder = script.Parent.Parent.Parent
+const SharedSubSystems = SharedFolder:WaitForChild("SubSystems")
+const SharedSystems = SharedFolder:WaitForChild("Systems")
+const SharedGameplay = ReplicatedStorage:WaitForChild("SharedGameplay")
 
 -- Libraries --
 const GameObject = require(script.Parent)
 const SpriteGameObject = require(script.Parent:WaitForChild("SpriteGameObject"))
 const EnemyGameObjectHelper = require(script.Parent:WaitForChild("EnemyGameObjectHelper"))
-const Player = require(SharedFolder:WaitForChild("SubSystems"):WaitForChild("Player"))
-const Bvh = require(SystemsFolder:WaitForChild("Bvh"))
-const EnemyConfigs = require(SharedGameplayFolder:WaitForChild("Configs"):WaitForChild("EnemyConfigs"))
+const Player = require(SharedSubSystems:WaitForChild("Player"))
+const Bvh = require(SharedSystems:WaitForChild("Bvh"))
+const EnemyConfigs = require(SharedGameplay:WaitForChild("Configs"):WaitForChild("EnemyConfigs"))
 
 -- Configs --
 const DEFAULT_TEXTURE_URL = EnemyConfigs.EnemyTextureUrl :: string

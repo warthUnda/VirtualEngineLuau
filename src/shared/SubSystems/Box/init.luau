@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -14,8 +13,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- Libraries --
 local SharedFolder = ReplicatedStorage:WaitForChild("Shared")
-local ConfigsFolder = SharedFolder:WaitForChild("Configs")
 local SystemsFolder = SharedFolder:WaitForChild("Systems")
+local ConfigsFolder = SharedFolder:WaitForChild("Configs")
 
 local EcsConfigs = require(ConfigsFolder:WaitForChild("EcsConfigs"))
 local HashGridConfigs = require(ConfigsFolder:WaitForChild("HashGridConfigs"))
@@ -246,12 +245,8 @@ function Box.GetPartsInBox(
 						for LocalY = StartY, EndY do
 							local YZByteBase = ZByteBase + LocalY * VOXELS_PER_AXIS * VOXEL_STRIDE
 							for LocalX = StartX, EndX do
-								local Word = buffer.readu32(VoxelBuffer, YZByteBase + LocalX * VOXEL_STRIDE)
-								if Word == 0 then
-									continue
-								end
-								local EcsId = HashGridVoxelizer.ReadEcsId(Word)
-								if EcsId == LastEcsId or IsEntitySeenOrInvalid(EcsId, SeenLow, SeenHigh) then
+								local EcsId = buffer.readu16(VoxelBuffer, YZByteBase + LocalX * VOXEL_STRIDE)
+								if EcsId == 0 or EcsId == LastEcsId or IsEntitySeenOrInvalid(EcsId, SeenLow, SeenHigh) then
 									continue
 								end
 								LastEcsId = EcsId
@@ -351,12 +346,8 @@ function Box.GetPartsInBox(
 						local PartialLook = DeltaY * LookY + DeltaZ * LookZ
 
 						for LocalX = StartX, EndX do
-							local Word = buffer.readu32(VoxelBuffer, YZByteBase + LocalX * VOXEL_STRIDE)
-							if Word == 0 then
-								continue
-							end
-							local EcsId = HashGridVoxelizer.ReadEcsId(Word)
-							if EcsId == LastEcsId or IsEntitySeenOrInvalid(EcsId, SeenLow, SeenHigh) then
+							local EcsId = buffer.readu16(VoxelBuffer, YZByteBase + LocalX * VOXEL_STRIDE)
+							if EcsId == 0 or EcsId == LastEcsId or IsEntitySeenOrInvalid(EcsId, SeenLow, SeenHigh) then
 								continue
 							end
 
@@ -481,12 +472,8 @@ function Box.GetPartsInBounds(
 						local YZByteBase = ZByteBase + LocalY * VOXELS_PER_AXIS * VOXEL_STRIDE
 
 						for LocalX = StartX, EndX do
-							local Word = buffer.readu32(VoxelBuffer, YZByteBase + LocalX * VOXEL_STRIDE)
-							if Word == 0 then
-								continue
-							end
-							local EcsId = HashGridVoxelizer.ReadEcsId(Word)
-							if EcsId == LastEcsId or IsEntitySeenOrInvalid(EcsId, SeenLow, SeenHigh) then
+							local EcsId = buffer.readu16(VoxelBuffer, YZByteBase + LocalX * VOXEL_STRIDE)
+							if EcsId == 0 or EcsId == LastEcsId or IsEntitySeenOrInvalid(EcsId, SeenLow, SeenHigh) then
 								continue
 							end
 
@@ -521,6 +508,7 @@ function Box.Reconfigure()
 	HALF_VOXEL_SIZE = VOXEL_SIZE * 0.5
 	VOXELS_PER_AXIS = HashGridConfigs.VoxelsPerAxis
 	VOXELS_PER_SLICE = VOXELS_PER_AXIS * VOXELS_PER_AXIS
+	VOXEL_STRIDE = HashGridConfigs.VoxelStride
 	BOX_SIZE = VOXEL_SIZE * VOXELS_PER_AXIS
 	INV_BOX_SIZE = 1 / BOX_SIZE
 	BOX_BUFFER_BYTE_SIZE = VOXELS_PER_SLICE * VOXELS_PER_AXIS * VOXEL_STRIDE

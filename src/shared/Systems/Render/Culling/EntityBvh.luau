@@ -1,5 +1,4 @@
 --!strict
---!native
 --!optimize 2
 
 --[=[
@@ -180,9 +179,11 @@ function EntityBvh.new(Capacity: number): EntityBvh
 	const Size = math.max(Capacity, MIN_CAPACITY) :: number
 	const SlotMap = buffer.create(Size * 4)
 	buffer.fill(SlotMap, 0, 0xFF, Size * 4)
+	const Empty = buffer.create(0)
 	return {
-		Tree = Bvh.new(Size), Visible = buffer.create(Size * 4), Packed = CreatePacked(Size),
-		Capacity = Size, PackedCapacity = Size, EntityMetaCap = Size,
+		Tree = Bvh.new(Size), Visible = buffer.create(Size * 4),
+		Packed = { Position = Empty, Size = Empty, Direction = Empty, Visual = Empty, Settings = Empty },
+		Capacity = Size, PackedCapacity = 0, EntityMetaCap = Size,
 		SlotByEntity = SlotMap, SyncedVersions = buffer.create(Size * 4),
 		LastStorage = nil, LastMutationRevision = -1, LastEntityCount = -1, RefitCount = 0, Signature = -1,
 	}
@@ -253,8 +254,45 @@ end
 	@param ShardCount number? -- Optional total shard count for parallel culling.
 	@return number -- Number of visible entity indices written to `Obj.Visible`.
 ]=]
-function EntityBvh.Cull(Obj: EntityBvh, Cam: Bvh.Frustum, ShardIdx: number?, ShardCount: number?): number
-	return Bvh.QueryFrustum(Obj.Tree, Cam, Obj.Visible, Obj.Capacity, ShardIdx, ShardCount)
+function EntityBvh.Cull(
+	Obj: EntityBvh,
+	Cam: Bvh.Frustum,
+	ShardIdx: number?,
+	ShardCount: number?,
+	RootNodes: buffer?,
+	RootCount: number?,
+	RootMask: number?
+): number
+	return Bvh.QueryFrustum(Obj.Tree, Cam, Obj.Visible, Obj.Capacity, ShardIdx, ShardCount, RootNodes, RootCount, RootMask)
+end
+
+--[=[
+	Populates `Out` with 0-based entity indices whose AABB intersects `(Center, Radius)`,
+	independent of camera look direction.
+	@param Obj EntityBvh -- Entity BVH accelerator.
+	@param Center vector -- Query sphere center in world space.
+	@param Radius number -- Query sphere radius.
+	@param Out buffer -- Output `u32` buffer for matching entity indices.
+	@param MaxOut number -- Maximum entity indices to write into `Out`.
+	@param ShardIdx number? -- Optional 1-based shard index.
+	@param ShardCount number? -- Optional total shard count.
+	@return number -- Number of matching entity indices written to `Out`.
+]=]
+function EntityBvh.QueryRadius(
+	Obj: EntityBvh,
+	Center: vector,
+	Radius: number,
+	Out: buffer,
+	MaxOut: number,
+	ShardIdx: number?,
+	ShardCount: number?,
+	RootNodes: buffer?,
+	RootCount: number?,
+	RootMask: number?
+): number
+	return Bvh.QueryRadius(
+		Obj.Tree, Center.x, Center.y, Center.z, Radius, Out, MaxOut, ShardIdx, ShardCount, RootNodes, RootCount, RootMask
+	)
 end
 
 --[=[

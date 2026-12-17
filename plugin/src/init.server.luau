@@ -20,6 +20,7 @@ end
 
 -- Libraries --
 const EngineAttributes = require(script:WaitForChild("EngineAttributes"))
+const EcsBridgeExporter = require(script:WaitForChild("EcsBridgeExporter"))
 const FaceVisualizer = require(script:WaitForChild("FaceVisualizer"))
 const OptimizerActions = require(script:WaitForChild("OptimizerActions"))
 const MenuBuilder = require(script:WaitForChild("MenuBuilder"))
@@ -203,6 +204,15 @@ local function MountMenu()
 		end,
 		OnResetAll = function()
 			ApplyActionResult(OptimizerActions.ResetAllAttributes(SelectedParts))
+		end,
+		OnExportEcsToBridge = function()
+			if Menu ~= nil then
+				Menu.SetStatus("Sending ECS buffers to 127.0.0.1:8080...")
+			end
+			const Result = EcsBridgeExporter.SendWorkspaceToLocalhost()
+			if Menu ~= nil then
+				Menu.SetStatus(Result.Message)
+			end
 		end,
 	})
 	RefreshAll()

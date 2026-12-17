@@ -28,6 +28,7 @@ export type MenuCallbacks = {
 	OnStripTextures: () -> (),
 	OnSetShape: (ShapeMode: string) -> (),
 	OnResetAll: () -> (),
+	OnExportEcsToBridge: () -> (),
 }
 
 export type MenuController = {
@@ -192,8 +193,28 @@ function MenuBuilder.Mount(Host: Instance, Callbacks: MenuCallbacks): MenuContro
 		VisBody, "Face Labels", "Show 'HIDDEN' face tag on culled surfaces", 3, Palette, Callbacks.OnSetShowLabels
 	)
 
+	-- Section 2: ECS Bridge Export (Always Visible)
+	const _, ExportBody = MenuWidgets.CreateSection(Scroll, "ECS Bridge Export (Port 8080)", 2, Palette)
+	CreateHintLabel(
+		ExportBody,
+		"Serializes workspace parts into the ECS JSON schema and POSTs to http://127.0.0.1:8080/",
+		1,
+		Palette
+	)
+	const ExportBridgeBtn = MenuWidgets.CreateButton(
+		ExportBody,
+		"Send ECS Buffers -> 127.0.0.1:8080",
+		32,
+		2,
+		Palette,
+		Callbacks.OnExportEcsToBridge
+	)
+	ExportBridgeBtn.BackgroundColor3 = Palette.Accent
+	ExportBridgeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	ExportBridgeBtn.Font = Enum.Font.GothamBold
+
 	-- Empty Selection Prompt
-	const EmptyCard, EmptyBody = MenuWidgets.CreateSection(Scroll, "Select a Part to Optimize", 2, Palette)
+	const EmptyCard, EmptyBody = MenuWidgets.CreateSection(Scroll, "Select a Part to Optimize", 3, Palette)
 	CreateHintLabel(
 		EmptyBody,
 		"Select one or more BaseParts or Models in the Viewport or Explorer. Culled faces render in red straight through walls, and hovering any face button highlights that face in 3D.",
@@ -207,7 +228,7 @@ function MenuBuilder.Mount(Host: Instance, Callbacks: MenuCallbacks): MenuContro
 	SelectedStack.Size = UDim2.new(1, 0, 0, 0)
 	SelectedStack.AutomaticSize = Enum.AutomaticSize.Y
 	SelectedStack.BackgroundTransparency = 1
-	SelectedStack.LayoutOrder = 3
+	SelectedStack.LayoutOrder = 4
 	SelectedStack.Visible = false
 	SelectedStack.Parent = Scroll
 
